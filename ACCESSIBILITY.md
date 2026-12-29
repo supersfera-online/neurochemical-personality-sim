@@ -10,12 +10,11 @@ We aim to keep the documentation and outputs of the Neurochemical Personality Si
 - The simulation writes its output as text logs.
 - Optional plots can be created with a Python script that uses matplotlib.
 
-## Known limitations
+## Accessibility features
 
-- The simulation has no graphical user interface. Using it requires working in the command line.
-- Plots use color, for example red and orange for danger zones. They may be hard to read for people with color vision deficiency.
-- Some figures may not have text alternatives for people who cannot see them.
-- The documentation contains technical vocabulary, which may be difficult for some readers.
+- The simulation runs as a command-line program and writes plain text logs, which work well with screen readers and terminal tools.
+- Plots use a colorblind-safe palette (Okabe-Ito) plus distinct shapes, line styles and outlines, so information never depends on color alone.
+- If any figure lacks a text description, open an issue and one will be added.
 
 ## Reporting barriers
 
