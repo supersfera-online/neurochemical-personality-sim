@@ -25,21 +25,21 @@ impl ActorCritic {
                 vs / "actor_fc1",
                 state_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 vs / "actor_fc2",
                 hidden_dim,
                 hidden_dim / 2,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 vs / "actor_fc3",
                 hidden_dim / 2,
                 action_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         let critic = nn::seq()
@@ -47,21 +47,21 @@ impl ActorCritic {
                 vs / "critic_fc1",
                 state_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 vs / "critic_fc2",
                 hidden_dim,
                 hidden_dim / 2,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 vs / "critic_fc3",
                 hidden_dim / 2,
                 1,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         ActorCritic { actor, critic }
@@ -73,7 +73,7 @@ impl ActorCritic {
         value.double_value(&[0, 0]) as f32
     }
 
-    /// Пакетное обновление с параметрами из CognitiveModulation:
+    /// Пакетное обновление с параметрами из `CognitiveModulation`:
     /// TD-ошибка критика + policy gradient с нормализованными advantages
     /// + entropy bonus + ограничение нормы градиентов.
     pub fn batch_update(

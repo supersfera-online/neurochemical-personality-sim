@@ -1,41 +1,40 @@
 // ======================================================================
-// ЭТАП 3: + GridWorld — масштабируемая среда
-// Источник: main_with_tom.rs (Grid + threats + social zones)
-// Сохранено: obstacles, threats, social_zones, goal
-// Добавлено: параметрический размер (не хардкод 10x10)
+// ЭТАП 3: + GridWorld — масштабируемая среда (без стен и сторон света)
+// Сохранено: 3 слоя угроз, social_zones 2x2, goal, лог зон для live_plot.py
+// Обновлено: семантический Action (0..=3), мир без obstacles и смерти о стену
 // ======================================================================
 
 use rand::Rng;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
-    Up,
-    Down,
-    Left,
-    Right,
+    Explore,
+    ApproachSocial,
+    Withdraw,
+    Aggressive,
 }
 
 impl Action {
+    pub const ACTION_DIM: i64 = 4;
+
     pub fn to_index(self) -> i64 {
         match self {
-            Action::Up => 0,
-            Action::Down => 1,
-            Action::Left => 2,
-            Action::Right => 3,
+            Action::Explore => 0,
+            Action::ApproachSocial => 1,
+            Action::Withdraw => 2,
+            Action::Aggressive => 3,
         }
     }
 
     pub fn from_index(idx: i64) -> Self {
         match idx {
-            0 => Action::Up,
-            1 => Action::Down,
-            2 => Action::Left,
-            3 => Action::Right,
-            _ => Action::Up,
+            1 => Action::ApproachSocial,
+            2 => Action::Withdraw,
+            3 => Action::Aggressive,
+            // 0 и любой неизвестный индекс -> нейтральное исследование
+            _ => Action::Explore,
         }
     }
-
-    pub const ACTION_DIM: i64 = 4;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,15 +44,6 @@ pub struct Position {
 }
 
 impl Position {
-    pub fn apply(self, action: Action) -> Self {
-        match action {
-            Action::Up => Position { x: self.x, y: self.y - 1 },
-            Action::Down => Position { x: self.x, y: self.y + 1 },
-            Action::Left => Position { x: self.x - 1, y: self.y },
-            Action::Right => Position { x: self.x + 1, y: self.y },
-        }
-    }
-
     /// Нормализованный вектор состояния для RL
     pub fn to_state_vec(self, width: i32, height: i32) -> Vec<f32> {
         vec![
@@ -103,11 +93,24 @@ struct ThreatZone {
     strength: f32,
 }
 
+/// Пишет один блок зон: строка-заголовок и по строке "x y сила" на зону.
+fn write_zone_block(
+    out: &mut impl std::io::Write,
+    kind: &str,
+    step: usize,
+    zones: &[ThreatZone],
+) -> std::io::Result<()> {
+    writeln!(out, "ZONES kind={kind} step={step} count={}", zones.len())?;
+    for z in zones {
+        writeln!(out, "{} {} {:.2}", z.x, z.y, z.strength)?;
+    }
+    out.flush()
+}
+
 #[derive(Clone, Debug)]
 pub struct GridWorld {
     pub width: i32,
     pub height: i32,
-    pub obstacles: Vec<Position>,
     /// Зерно статичных приятных соцзон 2x2 (15% карты).
     social_seed: u64,
     /// Счётчик тиков мира (растёт в `step_threats`).
@@ -126,17 +129,14 @@ pub struct GridWorld {
 
 impl GridWorld {
     pub fn new(width: i32, height: i32) -> Self {
-        let mid_x = width / 2;
-        let mid_y = height / 2;
-        let obstacles = vec![
-            Position { x: mid_x, y: mid_y - 1 },
-            Position { x: mid_x, y: mid_y + 1 },
-        ];
-
         let mut rng = rand::thread_rng();
         let area = i64::from(width) * i64::from(height);
-        let buckets_x = usize::try_from((width + BUCKET - 1) / BUCKET).unwrap_or(1).max(1);
-        let buckets_y = usize::try_from((height + BUCKET - 1) / BUCKET).unwrap_or(1).max(1);
+        let buckets_x = usize::try_from((width + BUCKET - 1) / BUCKET)
+        .unwrap_or(1)
+        .max(1);
+        let buckets_y = usize::try_from((height + BUCKET - 1) / BUCKET)
+        .unwrap_or(1)
+        .max(1);
 
         // Слой 2: 5% карты покрыто зонами 5x5 (200 000 зон на 10 000 x 10 000)
         // 5% площади / 25 клеток зоны, с округлением
@@ -144,12 +144,12 @@ impl GridWorld {
         let move_limit_x = (width - MOVING_SIZE).max(0);
         let move_limit_y = (height - MOVING_SIZE).max(0);
         let moving_zones: Vec<ThreatZone> = (0..num_moving)
-            .map(|_| ThreatZone {
-                x: rng.gen_range(0..=move_limit_x),
-                y: rng.gen_range(0..=move_limit_y),
-                strength: rng.gen_range(0.30..=0.75),
-            })
-            .collect();
+        .map(|_| ThreatZone {
+            x: rng.gen_range(0..=move_limit_x),
+             y: rng.gen_range(0..=move_limit_y),
+             strength: rng.gen_range(0.30..=0.75),
+        })
+        .collect();
 
         // Слой 3: 10% карты покрыто зонами 10x10 (100 000 зон на 10 000 x 10 000)
         // 10% площади / 100 клеток зоны, с округлением
@@ -157,17 +157,16 @@ impl GridWorld {
         let static_limit_x = (width - STATIC_SIZE).max(0);
         let static_limit_y = (height - STATIC_SIZE).max(0);
         let static_zones: Vec<ThreatZone> = (0..num_static)
-            .map(|_| ThreatZone {
-                x: rng.gen_range(0..=static_limit_x),
-                y: rng.gen_range(0..=static_limit_y),
-                strength: rng.gen_range(0.20..=0.85),
-            })
-            .collect();
+        .map(|_| ThreatZone {
+            x: rng.gen_range(0..=static_limit_x),
+             y: rng.gen_range(0..=static_limit_y),
+             strength: rng.gen_range(0.20..=0.85),
+        })
+        .collect();
 
         let mut world = GridWorld {
             width,
             height,
-            obstacles,
             social_seed: rng.gen::<u64>(),
             step_count: 0,
             sudden_seed: rng.gen::<u64>(),
@@ -184,16 +183,24 @@ impl GridWorld {
     }
 
     fn bucket_index(&self, x: i32, y: i32) -> usize {
-        let bx = usize::try_from((x / BUCKET).clamp(0, i32::try_from(self.buckets_x).unwrap_or(i32::MAX) - 1))
-            .unwrap_or(0);
-        let by = usize::try_from((y / BUCKET).clamp(0, i32::try_from(self.buckets_y).unwrap_or(i32::MAX) - 1))
-            .unwrap_or(0);
+        let bx = usize::try_from(
+            (x / BUCKET).clamp(0, i32::try_from(self.buckets_x).unwrap_or(i32::MAX) - 1),
+        )
+        .unwrap_or(0);
+        let by = usize::try_from(
+            (y / BUCKET).clamp(0, i32::try_from(self.buckets_y).unwrap_or(i32::MAX) - 1),
+        )
+        .unwrap_or(0);
         by * self.buckets_x + bx
     }
 
     /// Раскладывает зоны по секторам по их левому верхнему углу.
     fn build_buckets(&self, is_static: bool) -> Vec<Vec<u32>> {
-        let zones = if is_static { &self.static_zones } else { &self.moving_zones };
+        let zones = if is_static {
+            &self.static_zones
+        } else {
+            &self.moving_zones
+        };
         let mut buckets = vec![Vec::new(); self.buckets_x * self.buckets_y];
         for (i, z) in zones.iter().enumerate() {
             let idx = self.bucket_index(z.x, z.y);
@@ -204,12 +211,14 @@ impl GridWorld {
         buckets
     }
 
+    /// Проверка, что координаты лежат в пределах карты (препятствий и стен больше нет).
+    pub fn in_bounds(&self, pos: Position) -> bool {
+        pos.x >= 0 && pos.x < self.width && pos.y >= 0 && pos.y < self.height
+    }
+
+    /// Совместимый алиас `in_bounds`: любая клетка внутри карты проходима.
     pub fn is_valid(&self, pos: Position) -> bool {
-        pos.x >= 0
-            && pos.x < self.width
-            && pos.y >= 0
-            && pos.y < self.height
-            && !self.obstacles.contains(&pos)
+        self.in_bounds(pos)
     }
 
     /// Слой 1: внезапная точка 1x1 — 10% клеток, сила 0.30..=0.80, новая раскладка каждые 100 шагов.
@@ -260,9 +269,13 @@ impl GridWorld {
         let n = self.candidate_buckets(pos, size, &mut cand);
         let mut best = 0.0f32;
         for &b in cand.iter().take(n) {
-            let Some(bucket) = buckets.get(b) else { continue };
+            let Some(bucket) = buckets.get(b) else {
+                continue;
+            };
             for &id in bucket {
-                let Some(z) = zones.get(id as usize) else { continue };
+                let Some(z) = zones.get(id as usize) else {
+                    continue;
+                };
                 if pos.x >= z.x && pos.x < z.x + size && pos.y >= z.y && pos.y < z.y + size {
                     best = best.max(z.strength);
                 }
@@ -271,16 +284,19 @@ impl GridWorld {
         best
     }
 
-    /// Случайная свободная клетка под личную цель агента:
-    /// не стена, не соцзона, не в списке исключений и по возможности вне статичных зон угроз.
+    /// Случайная клетка под личную цель агента:
+    /// не соцзона, не в списке исключений и по возможности вне зон угроз.
     pub fn random_goal(&self, rng: &mut impl Rng, exclude: &[Position]) -> Position {
         let mut fallback: Option<Position> = None;
-        for attempt in 0..1000 {
+        for _ in 0..1000 {
             let pos = Position {
                 x: rng.gen_range(0..self.width),
                 y: rng.gen_range(0..self.height),
             };
-            if !(self.is_valid(pos) && self.get_social_value(pos) == 0.0 && !exclude.contains(&pos)) {
+            if !(self.in_bounds(pos)
+                && self.get_social_value(pos) == 0.0
+                && !exclude.contains(&pos))
+            {
                 continue;
             }
             if self.zone_threat(pos, true) <= 0.0 && self.sudden_threat(pos) <= 0.0 {
@@ -289,23 +305,11 @@ impl GridWorld {
             if fallback.is_none() {
                 fallback = Some(pos);
             }
-            if attempt >= 999 {
-                break;
-            }
         }
-        if let Some(pos) = fallback {
-            return pos;
-        }
-        // Крайний случай: любая проходимая клетка
-        loop {
-            let pos = Position {
-                x: rng.gen_range(0..self.width),
-                y: rng.gen_range(0..self.height),
-            };
-            if self.is_valid(pos) {
-                return pos;
-            }
-        }
+        fallback.unwrap_or_else(|| Position {
+            x: rng.gen_range(0..self.width),
+                                y: rng.gen_range(0..self.height),
+        })
     }
 
     pub fn get_extrinsic_reward(&self, pos: Position, goal: Option<Position>) -> f32 {
@@ -314,6 +318,9 @@ impl GridWorld {
 
     /// Суммарный вред трёх слоёв в клетке, не больше 1.0.
     pub fn get_threat(&self, pos: Position) -> f32 {
+        if !self.in_bounds(pos) {
+            return 0.0;
+        }
         let s1 = self.sudden_threat(pos);
         let s2 = self.zone_threat(pos, false);
         let s3 = self.zone_threat(pos, true);
@@ -323,7 +330,7 @@ impl GridWorld {
     /// Статичные приятные соцзоны 2x2: 15% плиток 2x2 карты, сила 0.25..=0.55.
     /// Раскладка задаётся хешем плитки (tx, ty) и не зависит от шага мира.
     pub fn get_social_value(&self, pos: Position) -> f32 {
-        if !self.is_valid(pos) {
+        if !self.in_bounds(pos) {
             return 0.0;
         }
         let tx = pos.x / 2;
@@ -337,8 +344,10 @@ impl GridWorld {
         }
     }
 
-    pub fn is_terminal(&self, pos: Position, goal: Option<Position>) -> bool {
-        goal == Some(pos)
+    /// Стены отменены, а цель остаётся на месте и продолжает давать награду,
+    /// поэтому терминальных клеток в мире нет.
+    pub fn is_terminal(&self, _pos: Position) -> bool {
+        false
     }
 
     /// Тик мира: внезапные точки меняются каждые 100 шагов (через эпоху хеша),
@@ -367,6 +376,48 @@ impl GridWorld {
             }
         }
     }
+
+    /// Заголовок лога зон: размеры мира и параметры, по которым внезапные точки
+    /// восстанавливаются бит в бит (см. `sudden_hash` и `sudden_threat`).
+    pub fn write_zones_header(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        writeln!(
+            out,
+            "WORLD width={} height={} moving_size={MOVING_SIZE} static_size={STATIC_SIZE} moving_period={MOVING_PERIOD} static_period={STATIC_PERIOD}",
+            self.width, self.height
+        )?;
+        writeln!(
+            out,
+            "SUDDEN algo=splitmix64_v1 seed={} period={SUDDEN_PERIOD} modulo=100 threshold=10 strength_shift=48 strength_div=65535 strength_base=0.30 strength_span=0.50",
+            self.sudden_seed
+        )?;
+        writeln!(
+            out,
+            "SUDDEN_HASH epoch_mul=0xD1B54A32D192ED03 x_mul=0xA24BAED4963EE407 y_mul=0x9FB21C651E98DF25 mix_add=0x9E3779B97F4A7C15 mix_mul1=0xBF58476D1CE4E5B9 mix_mul2=0x94D049BB133111EB shifts=30,27,31"
+        )?;
+        out.flush()
+    }
+
+    /// Записывает в лог зон текущие статичные и движущиеся зоны.
+    /// `step` в заголовке блока — счётчик тиков мира; эпоха внезапных точек = `step / period`.
+    /// Статичные зоны пишутся, только если с прошлой записи сменился их период.
+    /// Возвращает номер периода статичных зон, записанного последним.
+    pub fn write_zones(
+        &self,
+        out: &mut impl std::io::Write,
+        last_static_period: Option<usize>,
+    ) -> std::io::Result<usize> {
+        let period = self.step_count / STATIC_PERIOD;
+        if last_static_period != Some(period) {
+            write_zone_block(out, "static", self.step_count, &self.static_zones)?;
+        }
+        write_zone_block(out, "moving", self.step_count, &self.moving_zones)?;
+        Ok(period)
+    }
+
+    /// Пора ли писать очередной снимок зон (раз в `interval` тиков мира).
+    pub fn zones_due(&self, interval: usize) -> bool {
+        self.step_count.is_multiple_of(interval)
+    }
 }
 
 #[cfg(test)]
@@ -386,7 +437,73 @@ mod tests {
                 }
             }
         }
-        f64::from(u32::try_from(hit).unwrap_or(u32::MAX)) / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
+        f64::from(u32::try_from(hit).unwrap_or(u32::MAX))
+        / f64::from(u32::try_from(total).unwrap_or(u32::MAX))
+    }
+
+    #[test]
+    fn semantic_actions_roundtrip_and_world_has_no_walls() {
+        let world = GridWorld::new(20, 20);
+        for idx in 0..Action::ACTION_DIM {
+            assert_eq!(Action::from_index(idx).to_index(), idx);
+        }
+        assert_eq!(Action::from_index(99), Action::Explore);
+        assert!(world.is_valid(Position { x: 10, y: 9 }));
+        assert!(world.is_valid(Position { x: 10, y: 11 }));
+        assert!(!world.is_terminal(Position { x: 0, y: 0 }));
+    }
+
+    /// Эталонные значения для проверки хеша в `live_plot.py`:
+    /// (эпоха, x, y, хеш, биты силы `f32`).
+    #[test]
+    fn sudden_hash_matches_reference_values() {
+        let seed: u64 = 0xFEDC_BA98_7654_3210;
+        let cases: [(u32, i32, i32, u64, u32); 12] = [
+            (0, 0, 0, 0x869F_85FE_068A_7B68, 0x0000_0000),
+            (0, 1_234, 5_678, 0xBAFD_1169_7CFA_FCAD, 0x3F2A_4BAA),
+            (7, 9_999, 9_999, 0xF5CA_11A9_DB32_D412, 0x0000_0000),
+            (499, 42, 7_777, 0x6A08_4465_0EAD_8418, 0x0000_0000),
+            (0, 148, 377, 0xE39D_31DC_387D_6F58, 0x3F3E_9BBF),
+            (0, 555, 1_378, 0x32F4_5E1E_F581_60B1, 0x3ECC_8DCD),
+            (1, 408, 1_014, 0x9B35_3FFB_7C54_517F, 0x3F1A_679A),
+            (1, 630, 1_560, 0x3FCA_834A_702F_9910, 0x3ED9_63DA),
+            (120, 453, 832, 0xDF4A_DA87_3A5B_E488, 0x3F3C_723C),
+            (120, 675, 1_378, 0x3674_A3DD_5D87_91BE, 0x3ED0_0DD0),
+            (499, 869, 923, 0x7038_F234_80D5_4993, 0x3F04_E905),
+            (499, 1_905, 3_471, 0x0F5E_2593_71DB_3060, 0x3EA8_F7A9),
+        ];
+        let mut world = GridWorld::new(10_000, 10_000);
+        world.sudden_seed = seed;
+        for (epoch, x, y, hash, bits) in cases {
+            assert_eq!(
+                sudden_hash(seed, u64::from(epoch), x, y),
+                       hash,
+                       "hash ({epoch},{x},{y})"
+            );
+            world.step_count = usize::try_from(epoch).unwrap_or(0) * SUDDEN_PERIOD;
+            let s = world.sudden_threat(Position { x, y });
+            assert_eq!(s.to_bits(), bits, "strength ({epoch},{x},{y}) = {s}");
+        }
+    }
+
+    #[test]
+    fn zones_log_has_header_and_blocks() {
+        let mut world = GridWorld::new(500, 400);
+        let mut buf: Vec<u8> = Vec::new();
+        world.write_zones_header(&mut buf).unwrap();
+        let first = world.write_zones(&mut buf, None).unwrap();
+        let mut rng = StdRng::seed_from_u64(8);
+        world.step_threats(&mut rng);
+        assert!(world.zones_due(1));
+        world.write_zones(&mut buf, Some(first)).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.starts_with("WORLD width=500 height=400 moving_size=5 static_size=10"));
+        assert!(text.contains(&format!("seed={} ", world.sudden_seed)));
+        assert_eq!(text.matches("ZONES kind=static").count(), 1);
+        assert_eq!(text.matches("ZONES kind=moving").count(), 2);
+        assert!(text.contains("ZONES kind=static step=0 count=200\n"));
+        assert!(text.contains("ZONES kind=moving step=1 count=400\n"));
+        assert_eq!(text.lines().count(), 3 + 3 + 200 + 800);
     }
 
     #[test]
@@ -394,11 +511,12 @@ mod tests {
         let mut world = GridWorld::new(1000, 1000);
         let mut rng = StdRng::seed_from_u64(1);
         let before: Vec<bool> = (0..1000)
-            .flat_map(|y| (0..1000).map(move |x| (x, y)))
-            .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
-            .collect();
-        let cov = f64::from(u32::try_from(before.iter().filter(|b| **b).count()).unwrap_or(u32::MAX))
-            / f64::from(u32::try_from(before.len()).unwrap_or(u32::MAX));
+        .flat_map(|y| (0..1000).map(move |x| (x, y)))
+        .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
+        .collect();
+        let cov = f64::from(
+            u32::try_from(before.iter().filter(|b| **b).count()).unwrap_or(u32::MAX),
+        ) / f64::from(u32::try_from(before.len()).unwrap_or(u32::MAX));
         assert!((0.09..0.11).contains(&cov), "sudden coverage {cov}");
         for y in 0..1000 {
             for x in 0..1000 {
@@ -410,15 +528,15 @@ mod tests {
             world.step_threats(&mut rng);
         }
         let mid: Vec<bool> = (0..1000)
-            .flat_map(|y| (0..1000).map(move |x| (x, y)))
-            .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
-            .collect();
+        .flat_map(|y| (0..1000).map(move |x| (x, y)))
+        .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
+        .collect();
         assert_eq!(before, mid, "sudden layout must hold until step 100");
         world.step_threats(&mut rng);
         let after: Vec<bool> = (0..1000)
-            .flat_map(|y| (0..1000).map(move |x| (x, y)))
-            .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
-            .collect();
+        .flat_map(|y| (0..1000).map(move |x| (x, y)))
+        .map(|(x, y)| world.sudden_threat(Position { x, y }) > 0.0)
+        .collect();
         assert_ne!(before, after, "sudden layout must change at step 100");
     }
 
@@ -438,11 +556,15 @@ mod tests {
         world.step_threats(&mut rng);
         let after: Vec<(i32, i32)> = world.moving_zones.iter().map(|z| (z.x, z.y)).collect();
         let moved = before
-            .iter()
-            .zip(after.iter())
-            .filter(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() == 1)
-            .count();
-        assert!(moved > before.len() * 9 / 10, "moved {moved} of {}", before.len());
+        .iter()
+        .zip(after.iter())
+        .filter(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() == 1)
+        .count();
+        assert!(
+            moved > before.len() * 9 / 10,
+                "moved {moved} of {}",
+                before.len()
+        );
     }
 
     #[test]
@@ -484,12 +606,15 @@ mod tests {
                         (&world.moving_zones, MOVING_SIZE)
                     };
                     let brute = zones
-                        .iter()
-                        .filter(|z| x >= z.x && x < z.x + size && y >= z.y && y < z.y + size)
-                        .map(|z| z.strength)
-                        .fold(0.0f32, f32::max);
+                    .iter()
+                    .filter(|z| x >= z.x && x < z.x + size && y >= z.y && y < z.y + size)
+                    .map(|z| z.strength)
+                    .fold(0.0f32, f32::max);
                     let fast = world.zone_threat(p, is_static);
-                    assert!((brute - fast).abs() < 1e-6, "mismatch at ({x},{y}) static={is_static}");
+                    assert!(
+                        (brute - fast).abs() < 1e-6,
+                            "mismatch at ({x},{y}) static={is_static}"
+                    );
                 }
                 let t = world.get_threat(p);
                 assert!((0.0..=1.0).contains(&t));
@@ -514,28 +639,38 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(6);
         let snapshot = |w: &GridWorld| -> Vec<f32> {
             (0..w.height)
-                .flat_map(|y| (0..w.width).map(move |x| Position { x, y }))
-                .map(|p| w.get_social_value(p))
-                .collect()
+            .flat_map(|y| (0..w.width).map(move |x| Position { x, y }))
+            .map(|p| w.get_social_value(p))
+            .collect()
         };
-        // Все 4 клетки плитки 2x2 имеют одинаковую соцценность (кроме препятствий).
+        // Все 4 клетки каждой плитки 2x2 имеют одинаковую соцценность.
         for ty in 0..500 {
             for tx in 0..500 {
                 let vals: Vec<f32> = (0..2)
-                    .flat_map(|dy| (0..2).map(move |dx| Position { x: tx * 2 + dx, y: ty * 2 + dy }))
-                    .filter(|p| world.is_valid(*p))
-                    .map(|p| world.get_social_value(p))
-                    .collect();
+                .flat_map(|dy| {
+                    (0..2).map(move |dx| Position {
+                        x: tx * 2 + dx,
+                        y: ty * 2 + dy,
+                    })
+                })
+                .map(|p| world.get_social_value(p))
+                .collect();
                 if let Some(&first) = vals.first() {
-                    assert!(vals.iter().all(|v| v.to_bits() == first.to_bits()), "tile ({tx},{ty}) not uniform: {vals:?}");
-                    assert!(first == 0.0 || (0.25..=0.55).contains(&first), "strength {first}");
+                    assert!(
+                        vals.iter().all(|v| v.to_bits() == first.to_bits()),
+                            "tile ({tx},{ty}) not uniform: {vals:?}"
+                    );
+                    assert!(
+                        first == 0.0 || (0.25..=0.55).contains(&first),
+                            "strength {first}"
+                    );
                 }
             }
         }
         let before = snapshot(&world);
         let hit = before.iter().filter(|v| **v > 0.0).count();
         let cov = f64::from(u32::try_from(hit).unwrap_or(u32::MAX))
-            / f64::from(u32::try_from(before.len()).unwrap_or(u32::MAX));
+        / f64::from(u32::try_from(before.len()).unwrap_or(u32::MAX));
         assert!((0.13..0.17).contains(&cov), "social coverage {cov}");
         assert_eq!(world.get_social_value(Position { x: -1, y: 0 }), 0.0);
         assert_eq!(world.get_social_value(Position { x: 0, y: 1000 }), 0.0);

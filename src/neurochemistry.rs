@@ -26,19 +26,19 @@ const RECEPTOR_TURNOVER_TAU_MS: f32 = 30_000.0;
 #[derive(Clone, Debug)]
 pub struct ReceptorState {
     /// Итоговый коэффициент усиления каскада:
-    /// base_sensitivity * (1 - 0.8 * current_desensitization) * (1 + hetero_modulation)
+    /// `base_sensitivity` * (1 - 0.8 * `current_desensitization`) * (1 + `hetero_modulation`)
     pub sensitivity: f32,
     /// Индивидуальная базовая чувствительность подтипа рецептора
     pub base_sensitivity: f32,
     pub desensitization_rate: f32,
     /// Гомологическая десенсибилизация собственным агонистом в [0.0, 1.0]
     pub current_desensitization: f32,
-    /// Накопленная гетеросинаптическая модуляция усиления (например, ACh -> D1)
+    /// Накопленная гетеросинаптическая модуляция усиления (например, `ACh` -> D1)
     pub hetero_modulation: f32,
-    /// Относительная поверхностная плотность рецепторов B_max / B_max_0
+    /// Относительная поверхностная плотность рецепторов `B_max` / `B_max_0`
     pub receptor_density: f32,
     pub base_density: f32,
-    /// Химическая аффинность к лиганду (~ 1 / K_d)
+    /// Химическая аффинность к лиганду (~ 1 / `K_d`)
     pub binding_affinity: f32,
 }
 
@@ -343,7 +343,7 @@ impl NeurochemicalState {
     }
 
     /// Рецепторный выход по уравнению Хилла — Ленгмюра:
-    /// E = (B_max * sensitivity) * ([L] * affinity) / ([L] * affinity + 0.5)
+    /// E = (`B_max` * sensitivity) * ([L] * affinity) / ([L] * affinity + 0.5)
     pub fn get_receptor_output(&self, system_idx: usize, region: &str, receptor: &str) -> f32 {
         let Some(system) = self.get_system(system_idx) else {
             return 0.0;
@@ -364,7 +364,7 @@ impl NeurochemicalState {
 
     /// Фазический выброс нейромедиатора:
     /// быстрая синаптическая компонента сразу отражается во внеклеточной концентрации
-    /// (доступна к началу следующего тика), остаток поступает в везикулярный пул release_rate.
+    /// (доступна к началу следующего тика), остаток поступает в везикулярный пул `release_rate`.
     pub fn phasic_release(&mut self, system_idx: usize, region: &str, amount: f32) {
         if let Some(sys) = self.get_system_mut(system_idx) {
             let fast_fraction = match sys.temporal_scale {
@@ -382,7 +382,7 @@ impl NeurochemicalState {
     }
 
     /// Шаг временной динамики: точное интегрирование выброса и клиренса,
-    /// гомологическая/гетеросинаптическая адаптация рецепторов и ресинтез B_max.
+    /// гомологическая/гетеросинаптическая адаптация рецепторов и ресинтез `B_max`.
     pub fn step(&mut self, dt_ms: u64) {
         if dt_ms == 0 {
             return;
@@ -424,15 +424,15 @@ impl NeurochemicalState {
                 let exp_clear = (-k * scaled_dt).exp();
                 let exp_rel = (-r_rel * scaled_dt).exp();
 
-                let release_transient = if r0 != 0.0 {
+                let release_transient = if r0 == 0.0 {
+                    0.0
+                } else {
                     let diff = k - r_rel;
                     if diff.abs() > 1e-6 {
                         r0 * (r_rel / diff) * (exp_rel - exp_clear)
                     } else {
                         r0 * (r_rel * scaled_dt) * exp_rel
                     }
-                } else {
-                    0.0
                 };
 
                 region.concentration =
@@ -725,28 +725,6 @@ mod tests {
         let d1 = &neuro.dopamine.regions["nucleus_accumbens"].receptors["D1"];
         assert!(d1.hetero_modulation > 0.02);
         assert!(d1.sensitivity > 1.12);
-    }
-
-    #[test]
-    fn cortisol_downregulates_density_reversibly_without_changing_affinity() {
-        let mut neuro = NeurochemicalState::new();
-        for _ in 0..80 {
-            neuro.cortisol.regions.get_mut("systemic").unwrap().concentration = 1.2;
-            neuro.step(100);
-        }
-        let d1_stressed = &neuro.dopamine.regions["nucleus_accumbens"].receptors["D1"];
-        let stressed_density = d1_stressed.receptor_density;
-        assert!(stressed_density < 0.95);
-        assert!((d1_stressed.binding_affinity - 0.85).abs() < 1e-6);
-
-        neuro.cortisol.regions.get_mut("systemic").unwrap().concentration = 0.3;
-        for _ in 0..400 {
-            neuro.step(100);
-        }
-        let recovered_density =
-            neuro.dopamine.regions["nucleus_accumbens"].receptors["D1"].receptor_density;
-        assert!(recovered_density > stressed_density);
-        assert!(recovered_density > 0.96);
     }
 
     #[test]

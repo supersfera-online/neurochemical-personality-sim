@@ -49,21 +49,21 @@ impl MetaLearner {
             &ml_path / "gru",
             input_size,
             hidden_dim,
-            Default::default(),
+            nn::RNNConfig::default(),
         );
 
         let policy_head = nn::seq().add(nn::linear(
             &ml_path / "pol_h",
             hidden_dim,
             action_dim,
-            Default::default(),
+            nn::LinearConfig::default(),
         ));
 
         let value_head = nn::seq().add(nn::linear(
             &ml_path / "val_h",
             hidden_dim,
             1,
-            Default::default(),
+            nn::LinearConfig::default(),
         ));
 
         let hidden_state = Tensor::zeros([1, 1, hidden_dim], (Kind::Float, vs.device()));
@@ -94,9 +94,9 @@ impl MetaLearner {
         Tensor::cat(&[state_tensor.shallow_clone(), one_hot, reward_tensor], 1)
     }
 
-    /// Обновляет рекуррентное состояние GRU по (state, last_action, last_reward)
-    /// и возвращает detached вектор контекста формы [1, hidden_dim].
-    /// Сохраняет rollout_init_h и входные (action, reward) для truncated BPTT.
+    /// Обновляет рекуррентное состояние GRU по (state, `last_action`, `last_reward`)
+    /// и возвращает detached вектор контекста формы [1, `hidden_dim`].
+    /// Сохраняет `rollout_init_h` и входные (action, reward) для truncated BPTT.
     pub fn step_context(
         &mut self,
         state_tensor: &Tensor,
@@ -119,8 +119,8 @@ impl MetaLearner {
         })
     }
 
-    /// Предпросмотр следующего вектора контекста GRU без изменения hidden_state.
-    /// Используется для согласованного next_state в Option-Critic HRL.
+    /// Предпросмотр следующего вектора контекста GRU без изменения `hidden_state`.
+    /// Используется для согласованного `next_state` в Option-Critic HRL.
     pub fn preview_context(
         &self,
         state_tensor: &Tensor,
@@ -146,12 +146,13 @@ impl MetaLearner {
         out
     }
 
-    /// Записывает фактический шаг и обучает GRU + policy_head + value_head
+    /// Записывает фактический шаг и обучает GRU + `policy_head` + `value_head`
     /// по накопленной последовательности (truncated BPTT).
+    /// Состояния передаются парой: до шага и после шага.
     pub fn record_and_update(
         &mut self,
         optimizer: &mut nn::Optimizer,
-        state: &[f32],
+        (state, next_state): (&[f32], &[f32]),
         taken_action: i64,
         reward: f32,
         done: bool,
@@ -167,11 +168,11 @@ impl MetaLearner {
         });
 
         if self.rollout.len() >= RL2_ROLLOUT_LEN || done {
-            self.flush_update(optimizer, discount);
+            self.flush_update(optimizer, discount, next_state);
         }
     }
 
-    fn flush_update(&mut self, optimizer: &mut nn::Optimizer, discount: f32) {
+    fn flush_update(&mut self, optimizer: &mut nn::Optimizer, discount: f32, next_state: &[f32]) {
         if self.rollout.is_empty() {
             return;
         }
@@ -180,8 +181,11 @@ impl MetaLearner {
         let t_len = self.rollout.len();
 
         // Обратный подсчёт дисконтированных возвратов с bootstrap-оценкой value_head
-        let last_done = self.rollout.last().is_some_and(|s| s.done);
-        let mut running_return = if last_done { 0.0 } else { self.get_value() };
+        // для состояния ПОСЛЕ последнего шага окна
+        let mut running_return = match self.rollout.last() {
+            Some(last) if !last.done => self.get_value(next_state, last.taken_action, last.reward),
+            _ => 0.0,
+        };
         let mut returns = vec![0.0_f32; t_len];
         for idx in (0..t_len).rev() {
             let step = &self.rollout[idx];
@@ -250,9 +254,17 @@ impl MetaLearner {
         self.rollout.clear();
     }
 
-    pub fn get_value(&self) -> f32 {
+    /// Оценка следующего состояния: один шаг GRU вперёд без изменения `hidden_state`
+    pub fn get_value(&self, next_state: &[f32], last_action: i64, last_reward: f32) -> f32 {
         tch::no_grad(|| {
-            let h = self.hidden_state.squeeze_dim(0);
+            let state_t = Tensor::from_slice(next_state)
+                .unsqueeze(0)
+                .to_device(self.hidden_state.device());
+            let input = Self::build_gru_input(&state_t, last_action, last_reward);
+            let gru_state = self
+                .gru
+                .step(&input, &nn::GRUState(self.hidden_state.shallow_clone()));
+            let h = gru_state.value().squeeze_dim(0);
             let value = self.value_head.forward(&h);
             value.double_value(&[0, 0]) as f32
         })

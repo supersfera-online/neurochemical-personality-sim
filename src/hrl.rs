@@ -39,14 +39,14 @@ impl MetaController {
                 vs / "mc_fc1",
                 state_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 vs / "mc_fc2",
                 hidden_dim,
                 num_skills as i64,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         MetaController {
@@ -55,7 +55,7 @@ impl MetaController {
         }
     }
 
-    /// Стохастический выбор скилла по softmax с temperature из CognitiveModulation
+    /// Стохастический выбор скилла по softmax с temperature из `CognitiveModulation`
     pub fn select_skill(&self, state_tensor: &Tensor, temperature: f32) -> usize {
         let safe_temp = f64::from(temperature.max(0.05));
         let logits = self.network.forward(state_tensor) / safe_temp;
@@ -86,14 +86,14 @@ impl Skill {
                 &skill_path / "pol_fc1",
                 state_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 &skill_path / "pol_fc2",
                 hidden_dim,
                 action_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         let termination_fn = nn::seq()
@@ -101,14 +101,14 @@ impl Skill {
                 &skill_path / "term_fc1",
                 state_dim,
                 32,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 &skill_path / "term_fc2",
                 32,
                 1,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         Skill {
@@ -126,7 +126,7 @@ impl Skill {
         probs.multinomial(1, true).int64_value(&[0, 0])
     }
 
-    /// Терминация скилла. impulse_control из CognitiveModulation
+    /// Терминация скилла. `impulse_control` из `CognitiveModulation`
     pub fn should_terminate(&self, state_tensor: &Tensor, impulse_control: f32) -> bool {
         let logit = self.termination_fn.forward(state_tensor).squeeze();
         let prob_terminate = logit.sigmoid().double_value(&[]);
@@ -170,7 +170,7 @@ impl HierarchicalRL {
         }
     }
 
-    /// Выбор действия через HRL. Использует CognitiveModulation из РЕАЛЬНОЙ нейрохимии
+    /// Выбор действия через HRL. Использует `CognitiveModulation` из РЕАЛЬНОЙ нейрохимии
     pub fn choose_action(&mut self, state_tensor: &Tensor, cog: &CognitiveModulation) -> i64 {
         let temperature = cog.exploration_temperature;
         let impulse_control = cog.impulse_control;
@@ -193,7 +193,7 @@ impl HierarchicalRL {
     }
 
     /// Сохраняет шаг и при накоплении окна (или завершении эпизода) обучает
-    /// meta_controller, policy и termination_fn использованных скиллов.
+    /// `meta_controller`, policy и `termination_fn` использованных скиллов.
     pub fn record_and_update(
         &mut self,
         optimizer: &mut nn::Optimizer,

@@ -1,12 +1,12 @@
 // ======================================================================
-// ЭТАПЫ 1-7: Полная интеграция
+// ЭТАПЫ 1-7: Полная интеграция (без стен и сторон света)
 // Все модули работают ВМЕСТЕ, ничего не потеряно
 //
 //   neurochemistry.rs  — богатая нейрохимия (регионы, рецепторы)
 //   homeostasis.rs     — гомеостаз (setpoints, drives)
 //   memory.rs          — эпизодическая память
 //   pfc_planner.rs     — GOAP на реальной нейрохимии
-//   world.rs           — GridWorld
+//   world.rs           — GridWorld (без стен, семантический Action)
 //   theory_of_mind.rs  — ToM из CognitiveModulation
 //   actor_critic.rs    — нейросетевой RL (tch)
 //   hrl.rs             — MetaController + Skills
@@ -33,9 +33,8 @@ mod world_model;     // Этап 6
 
 use std::time::Instant;
 
-use rand::Rng;
-
 use eyre::Result;
+use rand::Rng;
 use tch::Device;
 use tracing::{error, info, warn};
 
@@ -48,20 +47,103 @@ const NUM_AGENTS: usize = 20;
 const NUM_STEPS: usize = 50_000;
 const LOG_INTERVAL: usize = 1_000;
 const SAVE_INTERVAL: usize = 10_000;
-const WORLD_W: i32 = 10_000;
-const WORLD_H: i32 = 10_000;
+const WORLD_W: i32 = 1_000;
+const WORLD_H: i32 = 1_000;
 const TOM_VISION_RADIUS: i32 = 15;
+
+// Стартовые позиции: 20 агентов сеткой 5x4 на карте 1000 x 1000, далеко от краёв.
+const START_POSITIONS: [(i32, i32); NUM_AGENTS] = [
+    (150, 180),
+    (325, 180),
+    (500, 180),
+    (675, 180),
+    (850, 180),
+    (150, 390),
+    (325, 390),
+    (500, 390),
+    (675, 390),
+    (850, 390),
+    (150, 610),
+    (325, 610),
+    (500, 610),
+    (675, 610),
+    (850, 610),
+    (150, 820),
+    (325, 820),
+    (500, 820),
+    (675, 820),
+    (850, 820),
+];
+
+/// Отдельный лог зон угроз: `/tmp/personality-rl-zones-<ГГГГММДД-ЧЧММСС>.log`.
+/// Ошибка записи не останавливает симуляцию, лог зон просто отключается.
+struct ZonesLog {
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    last_static_period: Option<usize>,
+}
+
+impl ZonesLog {
+    fn open(grid: &GridWorld) -> Self {
+        let mut log = Self {
+            out: None,
+            last_static_period: None,
+        };
+        match Self::create(grid) {
+            Ok((path, out)) => {
+                info!(path = %path, "Writing threat zones log");
+                log.out = Some(out);
+                log.write(grid);
+            }
+            Err(e) => warn!(error = %e, "Failed to open threat zones log"),
+        }
+        log
+    }
+
+    fn create(grid: &GridWorld) -> std::io::Result<(String, std::io::BufWriter<std::fs::File>)> {
+        // В std нет местного времени, поэтому метку берём у системной утилиты date.
+        let output = std::process::Command::new("date")
+        .arg("+%Y%m%d-%H%M%S")
+        .output()?;
+        let stamp = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !output.status.success() || stamp.is_empty() {
+            return Err(std::io::Error::other("date did not return a timestamp"));
+        }
+        let path = format!("/tmp/personality-rl-zones-{stamp}.log");
+        let file = std::fs::File::create_new(&path)?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        grid.write_zones_header(&mut out)?;
+        Ok((path, out))
+    }
+
+    fn tick(&mut self, grid: &GridWorld) {
+        if grid.zones_due(LOG_INTERVAL) {
+            self.write(grid);
+        }
+    }
+
+    fn write(&mut self, grid: &GridWorld) {
+        if let Some(out) = self.out.as_mut() {
+            match grid.write_zones(out, self.last_static_period) {
+                Ok(period) => self.last_static_period = Some(period),
+                Err(e) => {
+                    warn!(error = %e, "Failed to write threat zones log, disabling it");
+                    self.out = None;
+                }
+            }
+        }
+    }
+}
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let num_steps: usize = std::env::var("SIM_STEPS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(NUM_STEPS);
+    .ok()
+    .and_then(|v| v.parse().ok())
+    .filter(|&n| n > 0)
+    .unwrap_or(NUM_STEPS);
 
-    // GPU auto-detect (не хардкод R9700 — железо поменялось)
+    // GPU auto-detect
     let device = Device::cuda_if_available();
     info!(
         ?device,
@@ -76,51 +158,29 @@ fn main() -> Result<()> {
 
     let config = AgentConfig::default();
     let mut grid = GridWorld::new(WORLD_W, WORLD_H);
+    let mut zones_log = ZonesLog::open(&grid);
 
     // Создаём 20 единых полноценных агентов (RL² GRU контекст -> HRL скиллы + PFC + ToM + WorldModel)
     let mut agents: Vec<PersonalityAgent> = (0..NUM_AGENTS)
-        .map(|i| PersonalityAgent::new(i, device, &config))
-        .collect();
+    .map(|i| PersonalityAgent::new(i, device, &config))
+    .collect();
 
-    // Стартовые позиции: 20 агентов сеткой 5x4 внутри 1500..8500 на карте 10 000 x 10 000,
-    // далеко от краёв. Ни одна не совпадает с препятствиями (5000, 4999)/(5000, 5001).
-    const START_POSITIONS: [(i32, i32); NUM_AGENTS] = [
-        (1500, 1800),
-        (3250, 1800),
-        (5000, 1800),
-        (6750, 1800),
-        (8500, 1800),
-        (1500, 3900),
-        (3250, 3900),
-        (5000, 3900),
-        (6750, 3900),
-        (8500, 3900),
-        (1500, 6100),
-        (3250, 6100),
-        (5000, 6100),
-        (6750, 6100),
-        (8500, 6100),
-        (1500, 8200),
-        (3250, 8200),
-        (5000, 8200),
-        (6750, 8200),
-        (8500, 8200),
-    ];
     let mut rng = rand::thread_rng();
     for (agent, &(x, y)) in agents.iter_mut().zip(START_POSITIONS.iter()) {
         let start = Position { x, y };
         assert!(
             grid.is_valid(start),
-            "invalid start position ({x}, {y}) for agent {}",
-            agent.id
+                "invalid start position ({x}, {y}) for agent {}",
+                agent.id
         );
         agent.position = start;
+        agent.prev_position = start;
     }
 
     // У каждого агента одна личная цель, появляется один раз в свой случайный ход
     let goal_spawn_steps: Vec<usize> = (0..NUM_AGENTS)
-        .map(|_| rng.gen_range(0..num_steps))
-        .collect();
+    .map(|_| rng.gen_range(0..num_steps))
+    .collect();
     let mut assigned_goals: Vec<Position> = Vec::with_capacity(NUM_AGENTS);
 
     // Загрузка чекпоинтов
@@ -140,25 +200,25 @@ fn main() -> Result<()> {
         info!(
             agent_id = agent.id,
             strategy = agent.decision_type_name(),
-            tom,
-            start_x = agent.position.x,
-            start_y = agent.position.y,
-            goal_spawn_step = goal_spawn_steps[agent.id],
-            "Initialized agent"
+              tom,
+              start_x = agent.position.x,
+              start_y = agent.position.y,
+              goal_spawn_step = goal_spawn_steps[agent.id],
+              "Initialized agent"
         );
     }
 
     let start_time = Instant::now();
     let mut total_social_events: usize = 0;
 
-    let mut actions: Vec<Action> = vec![Action::Up; NUM_AGENTS];
+    let mut actions: Vec<Action> = vec![Action::Explore; NUM_AGENTS];
     let mut positions: Vec<Position> = agents.iter().map(|a| a.position).collect();
 
     // --- Тренировочный цикл ---
     for step in 0..num_steps {
         // 0. Появление личной цели (один раз у каждого агента, в свой случайный ход и точку)
         for (i, agent) in agents.iter_mut().enumerate() {
-            if agent.alive && agent.goal.is_none() && step == goal_spawn_steps[i] {
+            if agent.goal.is_none() && step == goal_spawn_steps[i] {
                 let mut exclude = assigned_goals.clone();
                 exclude.push(positions[i]);
                 let personal_goal = grid.random_goal(&mut rng, &exclude);
@@ -174,106 +234,68 @@ fn main() -> Result<()> {
             }
         }
 
-        // Обновляем таймеры угроз: истёкшие исчезают и появляются в любой случайной клетке
+        // Обновляем таймеры и положение зон угроз
         grid.step_threats(&mut rng);
+        zones_log.tick(&grid);
 
-        // 1. Все агенты одновременно выбирают действия
+        // 1. Все агенты одновременно выбирают поведенческую стратегию (0..=3).
+        // Позиции до хода: планировщик оценивает соседей и соцзоны по текущему снимку.
+        let seen_agents: Vec<(usize, Position)> = agents
+        .iter()
+        .zip(positions.iter())
+        .map(|(agent, &pos)| (agent.id, pos))
+        .collect();
+        let seen_agents_ref = seen_agents.as_slice();
         std::thread::scope(|scope| {
             for (agent, slot) in agents.iter_mut().zip(actions.iter_mut()) {
                 let grid_ref = &grid;
                 scope.spawn(move || {
-                    // Погибшие агенты больше не выбирают действий
-                    if agent.alive {
-                        *slot = agent.choose_action(grid_ref);
-                    }
+                    *slot = agent.choose_action(grid_ref, seen_agents_ref);
                 });
             }
         });
 
-        // 2. Все живые агенты одновременно делают ход и учатся.
-        // Шаг в стену (за границу карты или в препятствие) смертелен.
-        let mut died_flags = [false; NUM_AGENTS];
+        // 2. Переводим выбранные стратегии в целевые клетки и одновременно делаем шаг.
+        let next_positions: Vec<Position> = agents
+        .iter()
+        .zip(actions.iter())
+        .map(|(agent, &action)| {
+            agent.resolve_next_position(&grid, action, seen_agents_ref)
+        })
+        .collect();
+
+        // Позиции всех агентов после этого хода: социальная зона работает,
+        // только если в той же плитке 2x2 находится другой агент.
+        let step_agents: Vec<(usize, Position)> = agents
+        .iter()
+        .zip(next_positions.iter())
+        .map(|(agent, &next_pos)| (agent.id, next_pos))
+        .collect();
+        let step_agents_ref = step_agents.as_slice();
+
         std::thread::scope(|scope| {
-            for (((agent, &action), pos), died) in agents
+            for (((agent, &action), &next_pos), pos) in agents
                 .iter_mut()
                 .zip(actions.iter())
+                .zip(next_positions.iter())
                 .zip(positions.iter_mut())
-                .zip(died_flags.iter_mut())
-            {
-                let grid_ref = &grid;
-                scope.spawn(move || {
-                    if !agent.alive {
-                        return;
-                    }
-                    let next_pos = pos.apply(action);
-                    if grid_ref.is_valid(next_pos) {
-                        agent.process_step(grid_ref, action, next_pos);
+                {
+                    let grid_ref = &grid;
+                    scope.spawn(move || {
+                        agent.process_step(grid_ref, action, next_pos, step_agents_ref);
                         *pos = next_pos;
-                    } else {
-                        agent.process_wall_death(grid_ref, action, step);
-                        *died = true;
-                    }
-                });
-            }
+                    });
+                }
         });
 
-        let dead_this_step: Vec<usize> = died_flags
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &died)| died.then_some(agents[i].id))
-            .collect();
-        for &i in &dead_this_step {
-            warn!(
-                step,
-                agent_id = agents[i].id,
-                x = positions[i].x,
-                y = positions[i].y,
-                action = ?actions[i],
-                penalty = -100.0,
-                "Agent died stepping into the wall"
-            );
-        }
-
-        // Штраф 5% (-5.0 за каждую гибель на этом шаге) всем остальным живым агентам
-        if !dead_this_step.is_empty() {
-            let mut peer_penalty = 0.0_f32;
-            for _ in &dead_this_step {
-                peer_penalty -= 5.0;
-            }
-            let mut penalized: usize = 0;
-            for agent in &mut agents {
-                for &dead_id in &dead_this_step {
-                    agent.theory_of_mind.other_agent_models.remove(&dead_id);
-                }
-                if agent.alive {
-                    agent.apply_peer_death_penalty(peer_penalty);
-                    penalized += 1;
-                }
-            }
-            warn!(
-                step,
-                deaths = dead_this_step.len(),
-                dead_agents = ?dead_this_step,
-                peer_penalty,
-                penalized_agents = penalized,
-                "Peer-death penalty applied to living agents"
-            );
-        }
-
         for agent in &mut agents {
-            if agent.alive {
-                agent.theory_of_mind.decay_models();
-            }
+            agent.theory_of_mind.decay_models();
         }
 
         // 3. ToM: наблюдение и предсказание только в радиусе видимости (без утечки через всю карту)
         for i in 0..NUM_AGENTS {
             for j in 0..NUM_AGENTS {
-                if i != j
-                    && agents[i].alive
-                    && agents[j].alive
-                    && positions[i].manhattan_distance(positions[j]) <= TOM_VISION_RADIUS
-                {
+                if i != j && positions[i].manhattan_distance(positions[j]) <= TOM_VISION_RADIUS {
                     if agents[i].use_tom && agents[i].theory_of_mind.mentalizing_capacity > 0.3 {
                         if let Some(predicted) = agents[i].theory_of_mind.predict_other_action(j) {
                             let error = if predicted == actions[j] { 0.15 } else { -0.12 };
@@ -291,14 +313,10 @@ fn main() -> Result<()> {
             }
         }
 
-        // 4. Социальные взаимодействия (встречи)
+        // 4. Социальные взаимодействия (встречи на одной или соседней клетке)
         for i in 0..NUM_AGENTS {
             for j in (i + 1)..NUM_AGENTS {
-                if agents[i].alive
-                    && agents[j].alive
-                    && (positions[i] == positions[j]
-                        || positions[i].manhattan_distance(positions[j]) <= 1)
-                {
+                if positions[i].manhattan_distance(positions[j]) <= 1 {
                     let i_coop = agents[i].use_tom && agents[i].theory_of_mind.should_cooperate(j);
                     let j_coop = agents[j].use_tom && agents[j].theory_of_mind.should_cooperate(i);
                     let coop_bonus = match (i_coop, j_coop) {
@@ -306,28 +324,30 @@ fn main() -> Result<()> {
                         (true, false) | (false, true) => 0.05,
                         (false, false) => 0.0,
                     };
-                    let quality = 0.2 + 0.5 * (agents[i].social_status + agents[j].social_status) * 0.1 + coop_bonus;
+                    let mean_status =
+                    f32::midpoint(agents[i].social_status, agents[j].social_status);
+                    let quality = 0.2 + mean_status * 0.1 + coop_bonus;
                     let (id_i, id_j) = (agents[i].id, agents[j].id);
                     agents[i].process_social_contact(id_j, quality);
                     agents[j].process_social_contact(id_i, quality);
                     if let Some(m) = agents[i].theory_of_mind.other_agent_models.get_mut(&j) {
                         m.estimated_social_orientation =
-                            (m.estimated_social_orientation + 0.05).min(1.0);
+                        (m.estimated_social_orientation + 0.05).min(1.0);
                     }
                     if let Some(m) = agents[j].theory_of_mind.other_agent_models.get_mut(&i) {
                         m.estimated_social_orientation =
-                            (m.estimated_social_orientation + 0.05).min(1.0);
+                        (m.estimated_social_orientation + 0.05).min(1.0);
                     }
                     if i_coop && !j_coop {
                         if let Some(m) = agents[i].theory_of_mind.other_agent_models.get_mut(&j) {
                             m.estimated_social_orientation =
-                                (m.estimated_social_orientation - 0.04).clamp(0.0, 1.0);
+                            (m.estimated_social_orientation - 0.04).clamp(0.0, 1.0);
                         }
                     }
                     if j_coop && !i_coop {
                         if let Some(m) = agents[j].theory_of_mind.other_agent_models.get_mut(&i) {
                             m.estimated_social_orientation =
-                                (m.estimated_social_orientation - 0.04).clamp(0.0, 1.0);
+                            (m.estimated_social_orientation - 0.04).clamp(0.0, 1.0);
                         }
                     }
                     total_social_events += 1;
@@ -335,59 +355,85 @@ fn main() -> Result<()> {
             }
         }
 
+        // 5. Награда и обучение за этот же шаг, уже с учётом контактов
+        std::thread::scope(|scope| {
+            for agent in &mut agents {
+                let grid_ref = &grid;
+                scope.spawn(move || agent.finish_step(grid_ref));
+            }
+        });
+
         // --- Логирование ---
         if step % LOG_INTERVAL == 0 || step == num_steps - 1 {
             let elapsed = start_time.elapsed().as_secs_f32();
             let speed = (step + 1) as f32 / elapsed;
             let eta = (num_steps - step) as f32 / speed / 3600.0;
+            // Прогресс в десятых долях процента: целые числа, без потери точности
+            let progress_tenths = (step * 1000 + num_steps / 2) / num_steps;
 
             info!(
                 step,
                 num_steps,
-                progress_pct = format_args!("{:.1}", step as f32 / num_steps as f32 * 100.0),
-                steps_per_sec = format_args!("{:.0}", speed),
-                eta_hours = format_args!("{:.1}", eta),
-                "Simulation progress"
+                progress_pct = format_args!("{}.{}", progress_tenths / 10, progress_tenths % 10),
+                  steps_per_sec = format_args!("{:.0}", speed),
+                  eta_hours = format_args!("{:.1}", eta),
+                  "Simulation progress"
             );
 
-            // Средние по живым агентам (у погибших все показатели обнулены)
-            let alive_count = agents.iter().filter(|a| a.alive).count();
-            let n = alive_count.max(1) as f32;
-            let avg_da: f32 = agents.iter().filter(|a| a.alive).map(|a| a.neurochemistry.dopamine_level()).sum::<f32>() / n;
-            let avg_5ht: f32 = agents.iter().filter(|a| a.alive).map(|a| a.neurochemistry.serotonin_level()).sum::<f32>() / n;
-            let avg_cort: f32 = agents.iter().filter(|a| a.alive).map(|a| a.neurochemistry.cortisol_level()).sum::<f32>() / n;
-            let avg_safety: f32 = agents.iter().filter(|a| a.alive).map(|a| a.homeostasis.safety).sum::<f32>() / n;
-            let avg_social: f32 = agents.iter().filter(|a| a.alive).map(|a| a.homeostasis.social_connection).sum::<f32>() / n;
+            let n = f64::from(u32::try_from(agents.len().max(1))?);
+            let avg_da: f64 = agents
+            .iter()
+            .map(|a| f64::from(a.neurochemistry.dopamine_level()))
+            .sum::<f64>()
+            / n;
+            let avg_5ht: f64 = agents
+            .iter()
+            .map(|a| f64::from(a.neurochemistry.serotonin_level()))
+            .sum::<f64>()
+            / n;
+            let avg_cort: f64 = agents
+            .iter()
+            .map(|a| f64::from(a.neurochemistry.cortisol_level()))
+            .sum::<f64>()
+            / n;
+            let avg_safety: f64 = agents
+            .iter()
+            .map(|a| f64::from(a.homeostasis.safety))
+            .sum::<f64>()
+            / n;
+            let avg_social: f64 = agents
+            .iter()
+            .map(|a| f64::from(a.homeostasis.social_connection))
+            .sum::<f64>()
+            / n;
 
             info!(
-                alive_count,
-                dead_count = agents.len() - alive_count,
-                avg_da = format_args!("{:.3}", avg_da),
-                avg_5ht = format_args!("{:.3}", avg_5ht),
-                avg_cort = format_args!("{:.3}", avg_cort),
-                avg_safety = format_args!("{:.3}", avg_safety),
-                avg_social = format_args!("{:.3}", avg_social),
-                total_social_events,
-                "Population averages (alive agents)"
+                num_agents = agents.len(),
+                  avg_da = format_args!("{:.3}", avg_da),
+                  avg_5ht = format_args!("{:.3}", avg_5ht),
+                  avg_cort = format_args!("{:.3}", avg_cort),
+                  avg_safety = format_args!("{:.3}", avg_safety),
+                  avg_social = format_args!("{:.3}", avg_social),
+                  total_social_events,
+                  "Population averages"
             );
 
             for agent in &agents {
                 let skill = agent
-                    .current_skill_id()
-                    .map_or("N".into(), |s| s.to_string());
+                .current_skill_id()
+                .map_or("N".into(), |s| s.to_string());
                 info!(
                     agent_id = agent.id,
                     strategy = agent.decision_type_name(),
-                    x = agent.position.x,
-                    y = agent.position.y,
-                    da = format_args!("{:.2}", agent.neurochemistry.dopamine_level()),
-                    serotonin = format_args!("{:.2}", agent.neurochemistry.serotonin_level()),
-                    cortisol = format_args!("{:.2}", agent.neurochemistry.cortisol_level()),
-                    skill = %skill,
-                    alive = agent.alive,
-                    death_step = ?agent.death_step,
-                    total_reward = format_args!("{:.2}", agent.total_reward),
-                    "Agent state"
+                      action = ?actions[agent.id],
+                      x = agent.position.x,
+                      y = agent.position.y,
+                      da = format_args!("{:.2}", agent.neurochemistry.dopamine_level()),
+                      serotonin = format_args!("{:.2}", agent.neurochemistry.serotonin_level()),
+                      cortisol = format_args!("{:.2}", agent.neurochemistry.cortisol_level()),
+                      skill = %skill,
+                      total_reward = format_args!("{:.2}", agent.total_reward),
+                      "Agent state"
                 );
             }
         }
@@ -406,13 +452,12 @@ fn main() -> Result<()> {
 
     // --- Финал ---
     let total_time = start_time.elapsed().as_secs_f32();
-    let alive_count = agents.iter().filter(|a| a.alive).count();
     info!(
         num_steps,
         total_time_s = format_args!("{:.1}", total_time),
-        alive_count,
-        dead_count = agents.len() - alive_count,
-        "Training complete"
+          num_agents = agents.len(),
+          total_social_events,
+          "Training complete"
     );
 
     for agent in &agents {

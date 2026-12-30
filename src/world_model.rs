@@ -23,14 +23,14 @@ impl WorldModel {
                 &wm_path / "enc1",
                 state_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 &wm_path / "enc2",
                 hidden_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         let decoder = nn::seq()
@@ -38,14 +38,14 @@ impl WorldModel {
                 &wm_path / "dec1",
                 hidden_dim,
                 hidden_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ))
-            .add_fn(|xs| xs.relu())
+            .add_fn(Tensor::relu)
             .add(nn::linear(
                 &wm_path / "dec2",
                 hidden_dim,
                 state_dim,
-                Default::default(),
+                nn::LinearConfig::default(),
             ));
 
         // Вход динамики: латентное состояние (hidden_dim) + one-hot действие (action_dim)
@@ -53,7 +53,7 @@ impl WorldModel {
             &wm_path / "dynamics",
             hidden_dim + action_dim,
             hidden_dim,
-            Default::default(),
+            nn::RNNConfig::default(),
         );
 
         WorldModel {
@@ -74,9 +74,9 @@ impl WorldModel {
         self.decoder.forward(latent)
     }
 
-    /// Одношаговое предсказание следующего состояния s_{t+1} по (s_t, a_t).
-    /// Принимает state формы [B, state_dim] и actions формы [B] или [B, 1].
-    /// Скрытое состояние начинается с zero_state и на онлайне, и на случайных батчах,
+    /// Одношаговое предсказание следующего состояния s_{t+1} по (`s_t`, `a_t`).
+    /// Принимает state формы [B, `state_dim`] и actions формы [B] или [B, 1].
+    /// Скрытое состояние начинается с `zero_state` и на онлайне, и на случайных батчах,
     /// чтобы обучение на replay-буфере и оценка новизны были согласованы.
     pub fn predict_next_state(&self, state: &Tensor, actions: &Tensor) -> Tensor {
         let latent = self.encode(state);
