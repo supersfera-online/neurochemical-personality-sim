@@ -80,7 +80,7 @@ fn splitmix64(mut z: u64) -> u64 {
 
 /// Хеш внезапной точки по (seed, эпоха, x, y).
 fn sudden_hash(seed: u64, epoch: u64, x: i32, y: i32) -> u64 {
-    let mut h = splitmix64(seed ^ epoch.wrapping_mul(0xD1B5_4A64_D192_ED03));
+    let mut h = splitmix64(seed ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03));
     h = splitmix64(h ^ u64::from(x.cast_unsigned()).wrapping_mul(0xA24B_AED4_963E_E407));
     splitmix64(h ^ u64::from(y.cast_unsigned()).wrapping_mul(0x9FB2_1C65_1E98_DF25))
 }
@@ -392,7 +392,7 @@ impl GridWorld {
         )?;
         writeln!(
             out,
-            "SUDDEN_HASH epoch_mul=0xD1B54A64D192ED03 x_mul=0xA24BAED4963EE407 y_mul=0x9FB21C651E98DF25 mix_add=0x9E3779B97F4A7C15 mix_mul1=0xBF58476D1CE4E5B9 mix_mul2=0x94D049BB133111EB shifts=30,27,31"
+            "SUDDEN_HASH epoch_mul=0xD1B54A32D192ED03 x_mul=0xA24BAED4963EE407 y_mul=0x9FB21C651E98DF25 mix_add=0x9E3779B97F4A7C15 mix_mul1=0xBF58476D1CE4E5B9 mix_mul2=0x94D049BB133111EB shifts=30,27,31"
         )?;
         out.flush()
     }
