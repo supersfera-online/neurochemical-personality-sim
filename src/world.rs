@@ -47,8 +47,8 @@ impl Position {
     /// Нормализованный вектор состояния для RL
     pub fn to_state_vec(self, width: i32, height: i32) -> Vec<f32> {
         vec![
-            self.x as f32 / width as f32,
-            self.y as f32 / height as f32,
+            (f64::from(self.x) / f64::from(width)) as f32,
+            (f64::from(self.y) / f64::from(height)) as f32,
         ]
     }
 
@@ -80,7 +80,7 @@ fn splitmix64(mut z: u64) -> u64 {
 
 /// Хеш внезапной точки по (seed, эпоха, x, y).
 fn sudden_hash(seed: u64, epoch: u64, x: i32, y: i32) -> u64 {
-    let mut h = splitmix64(seed ^ epoch.wrapping_mul(0xD1B5_4A32_D192_ED03));
+    let mut h = splitmix64(seed ^ epoch.wrapping_mul(0xD1B5_4A64_D192_ED03));
     h = splitmix64(h ^ u64::from(x.cast_unsigned()).wrapping_mul(0xA24B_AED4_963E_E407));
     splitmix64(h ^ u64::from(y.cast_unsigned()).wrapping_mul(0x9FB2_1C65_1E98_DF25))
 }
@@ -119,10 +119,10 @@ pub struct GridWorld {
     sudden_seed: u64,
     /// Слой 2: движущиеся зоны 5x5.
     moving_zones: Vec<ThreatZone>,
-    moving_buckets: Vec<Vec<u32>>,
+    moving_buckets: Vec<Vec<u64>>,
     /// Слой 3: статичные зоны 10x10.
     static_zones: Vec<ThreatZone>,
-    static_buckets: Vec<Vec<u32>>,
+    static_buckets: Vec<Vec<u64>>,
     buckets_x: usize,
     buckets_y: usize,
 }
@@ -195,7 +195,7 @@ impl GridWorld {
     }
 
     /// Раскладывает зоны по секторам по их левому верхнему углу.
-    fn build_buckets(&self, is_static: bool) -> Vec<Vec<u32>> {
+    fn build_buckets(&self, is_static: bool) -> Vec<Vec<u64>> {
         let zones = if is_static {
             &self.static_zones
         } else {
@@ -204,7 +204,7 @@ impl GridWorld {
         let mut buckets = vec![Vec::new(); self.buckets_x * self.buckets_y];
         for (i, z) in zones.iter().enumerate() {
             let idx = self.bucket_index(z.x, z.y);
-            if let (Some(bucket), Ok(id)) = (buckets.get_mut(idx), u32::try_from(i)) {
+            if let (Some(bucket), Ok(id)) = (buckets.get_mut(idx), u64::try_from(i)) {
                 bucket.push(id);
             }
         }
@@ -392,7 +392,7 @@ impl GridWorld {
         )?;
         writeln!(
             out,
-            "SUDDEN_HASH epoch_mul=0xD1B54A32D192ED03 x_mul=0xA24BAED4963EE407 y_mul=0x9FB21C651E98DF25 mix_add=0x9E3779B97F4A7C15 mix_mul1=0xBF58476D1CE4E5B9 mix_mul2=0x94D049BB133111EB shifts=30,27,31"
+            "SUDDEN_HASH epoch_mul=0xD1B54A64D192ED03 x_mul=0xA24BAED4963EE407 y_mul=0x9FB21C651E98DF25 mix_add=0x9E3779B97F4A7C15 mix_mul1=0xBF58476D1CE4E5B9 mix_mul2=0x94D049BB133111EB shifts=30,27,31"
         )?;
         out.flush()
     }
@@ -461,13 +461,13 @@ mod tests {
         let cases: [(u32, i32, i32, u64, u32); 12] = [
             (0, 0, 0, 0x869F_85FE_068A_7B68, 0x0000_0000),
             (0, 1_234, 5_678, 0xBAFD_1169_7CFA_FCAD, 0x3F2A_4BAA),
-            (7, 9_999, 9_999, 0xF5CA_11A9_DB32_D412, 0x0000_0000),
+            (7, 9_999, 9_999, 0xF5CA_11A9_DB64_D412, 0x0000_0000),
             (499, 42, 7_777, 0x6A08_4465_0EAD_8418, 0x0000_0000),
             (0, 148, 377, 0xE39D_31DC_387D_6F58, 0x3F3E_9BBF),
-            (0, 555, 1_378, 0x32F4_5E1E_F581_60B1, 0x3ECC_8DCD),
+            (0, 555, 1_378, 0x64F4_5E1E_F581_60B1, 0x3ECC_8DCD),
             (1, 408, 1_014, 0x9B35_3FFB_7C54_517F, 0x3F1A_679A),
             (1, 630, 1_560, 0x3FCA_834A_702F_9910, 0x3ED9_63DA),
-            (120, 453, 832, 0xDF4A_DA87_3A5B_E488, 0x3F3C_723C),
+            (120, 453, 864, 0xDF4A_DA87_3A5B_E488, 0x3F3C_723C),
             (120, 675, 1_378, 0x3674_A3DD_5D87_91BE, 0x3ED0_0DD0),
             (499, 869, 923, 0x7038_F234_80D5_4993, 0x3F04_E905),
             (499, 1_905, 3_471, 0x0F5E_2593_71DB_3060, 0x3EA8_F7A9),

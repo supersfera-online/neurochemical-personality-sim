@@ -45,7 +45,7 @@ impl MetaController {
             .add(nn::linear(
                 vs / "mc_fc2",
                 hidden_dim,
-                num_skills as i64,
+                i64::try_from(num_skills).expect("number of skills must fit in i64"),
                 nn::LinearConfig::default(),
             ));
 
@@ -60,7 +60,7 @@ impl MetaController {
         let safe_temp = f64::from(temperature.max(0.05));
         let logits = self.network.forward(state_tensor) / safe_temp;
         let probs = logits.softmax(-1, Kind::Float);
-        let picked = probs.multinomial(1, true).int64_value(&[0, 0]) as usize;
+        let picked = usize::try_from(probs.multinomial(1, true).int64_value(&[0, 0])).expect("sampled skill index must fit in usize");
         picked.min(self.num_skills.saturating_sub(1))
     }
 }
@@ -100,13 +100,13 @@ impl Skill {
             .add(nn::linear(
                 &skill_path / "term_fc1",
                 state_dim,
-                32,
+                64,
                 nn::LinearConfig::default(),
             ))
             .add_fn(Tensor::relu)
             .add(nn::linear(
                 &skill_path / "term_fc2",
-                32,
+                64,
                 1,
                 nn::LinearConfig::default(),
             ));
@@ -229,7 +229,7 @@ impl HierarchicalRL {
             return;
         }
 
-        let bs = self.rollout.len() as i64;
+        let bs = i64::try_from(self.rollout.len()).expect("rollout length must fit in i64");
         let states_flat: Vec<f32> = self
             .rollout
             .iter()
@@ -240,7 +240,7 @@ impl HierarchicalRL {
             .iter()
             .flat_map(|s| s.next_state.iter().copied())
             .collect();
-        let skill_ids: Vec<i64> = self.rollout.iter().map(|s| s.skill_id as i64).collect();
+        let skill_ids: Vec<i64> = self.rollout.iter().map(|s| i64::try_from(s.skill_id).expect("skill id must fit in i64")).collect();
         let actions: Vec<i64> = self.rollout.iter().map(|s| s.action).collect();
         let td_errors: Vec<f32> = self.rollout.iter().map(|s| s.td_error).collect();
 
@@ -277,14 +277,14 @@ impl HierarchicalRL {
 
         // 2. Обновление policy и termination_fn по каждому использованному скиллу
         let mut skill_loss = Tensor::zeros([], (Kind::Float, device));
-        let mut active_skill_groups = 0_i64;
+        let mut active_skill_groups = 0_u32;
 
         for (sid, skill) in self.skills.iter().enumerate() {
             let indices: Vec<i64> = self
                 .rollout
                 .iter()
                 .enumerate()
-                .filter_map(|(idx, step)| (step.skill_id == sid).then_some(idx as i64))
+                .filter_map(|(idx, step)| (step.skill_id == sid).then_some(i64::try_from(idx).expect("rollout index must fit in i64")))
                 .collect();
             if indices.is_empty() {
                 continue;
@@ -295,7 +295,7 @@ impl HierarchicalRL {
             let s_states = states_t.index_select(0, &idx_t);
             let s_next = next_t.index_select(0, &idx_t);
             let s_adv = advantages.index_select(0, &idx_t);
-            let s_actions_vec: Vec<i64> = indices.iter().map(|&i| actions[i as usize]).collect();
+            let s_actions_vec: Vec<i64> = indices.iter().map(|&i| actions[usize::try_from(i).expect("rollout index must fit in usize")]).collect();
             let s_actions = Tensor::from_slice(&s_actions_vec)
                 .to_device(device)
                 .unsqueeze(1);
@@ -317,7 +317,7 @@ impl HierarchicalRL {
         }
 
         let total_loss = if active_skill_groups > 0 {
-            meta_loss + skill_loss / (active_skill_groups as f64)
+            meta_loss + skill_loss / f64::from(active_skill_groups)
         } else {
             meta_loss
         };

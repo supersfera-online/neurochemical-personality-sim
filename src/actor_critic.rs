@@ -70,7 +70,7 @@ impl ActorCritic {
     /// Оценка состояния критиком
     pub fn get_value(&self, state_tensor: &Tensor) -> f32 {
         let value = self.critic.forward(state_tensor);
-        value.double_value(&[0, 0]) as f32
+        f32::try_from(&value).unwrap()
     }
 
     /// Пакетное обновление с параметрами из `CognitiveModulation`:

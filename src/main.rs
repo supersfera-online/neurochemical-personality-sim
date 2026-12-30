@@ -54,22 +54,22 @@ const TOM_VISION_RADIUS: i32 = 15;
 // Стартовые позиции: 20 агентов сеткой 5x4 на карте 1000 x 1000, далеко от краёв.
 const START_POSITIONS: [(i32, i32); NUM_AGENTS] = [
     (150, 180),
-    (325, 180),
+    (325,180),
     (500, 180),
     (675, 180),
     (850, 180),
     (150, 390),
-    (325, 390),
+    (325,390),
     (500, 390),
     (675, 390),
     (850, 390),
     (150, 610),
-    (325, 610),
+    (325,610),
     (500, 610),
     (675, 610),
     (850, 610),
     (150, 820),
-    (325, 820),
+    (325,820),
     (500, 820),
     (675, 820),
     (850, 820),
@@ -365,9 +365,9 @@ fn main() -> Result<()> {
 
         // --- Логирование ---
         if step % LOG_INTERVAL == 0 || step == num_steps - 1 {
-            let elapsed = start_time.elapsed().as_secs_f32();
-            let speed = (step + 1) as f32 / elapsed;
-            let eta = (num_steps - step) as f32 / speed / 3600.0;
+            let elapsed = start_time.elapsed().as_secs_f64();
+            let speed = f64::from(u32::try_from(step + 1)?) / elapsed;
+            let eta = f64::from(u32::try_from(num_steps - step)?) / speed / 3600.0;
             // Прогресс в десятых долях процента: целые числа, без потери точности
             let progress_tenths = (step * 1000 + num_steps / 2) / num_steps;
 
@@ -451,7 +451,7 @@ fn main() -> Result<()> {
     }
 
     // --- Финал ---
-    let total_time = start_time.elapsed().as_secs_f32();
+    let total_time = start_time.elapsed().as_secs_f64();
     info!(
         num_steps,
         total_time_s = format_args!("{:.1}", total_time),

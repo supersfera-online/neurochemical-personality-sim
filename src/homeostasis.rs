@@ -18,7 +18,7 @@ pub struct HomeostaticState {
     /// Снижение драйва за последний завершённый шаг
     last_drive_reduction: f32,
     /// Сколько раз агент уже побывал в клетке: для новизны места
-    visit_counts: std::collections::HashMap<(i32, i32), u32>,
+    visit_counts: std::collections::HashMap<(i32, i32), u64>,
 }
 
 impl HomeostaticState {

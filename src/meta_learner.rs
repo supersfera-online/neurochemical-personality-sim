@@ -140,7 +140,7 @@ impl MetaLearner {
     /// Копирует 1D/2D float-тензор на CPU в Vec<f32>.
     pub fn tensor_to_vec(tensor: &Tensor) -> Vec<f32> {
         let flat = tensor.to_device(tch::Device::Cpu).contiguous().view([-1]);
-        let len = flat.size()[0] as usize;
+        let len = usize::try_from(flat.size()[0]).expect("tensor length must fit in usize");
         let mut out = vec![0.0_f32; len];
         flat.copy_data(&mut out, len);
         out
@@ -266,7 +266,7 @@ impl MetaLearner {
                 .step(&input, &nn::GRUState(self.hidden_state.shallow_clone()));
             let h = gru_state.value().squeeze_dim(0);
             let value = self.value_head.forward(&h);
-            value.double_value(&[0, 0]) as f32
+            f32::try_from(&value).unwrap()
         })
     }
 
