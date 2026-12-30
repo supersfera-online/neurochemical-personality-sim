@@ -318,7 +318,6 @@ impl PersonalityAgent {
 
             StepOption {
                 action: action_idx,
-                blocked: false,
                 threat: world.get_threat(next_pos),
                             social,
                             unvisited: next_pos != self.prev_position && next_pos != self.position,
