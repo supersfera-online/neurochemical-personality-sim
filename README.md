@@ -176,6 +176,16 @@ The full 13-page quantitative report of the 50,000-step run is available in [Cur
 
 ---
 
+## Documentation
+
+- [Architecture](ARCHITECTURE.md)
+- [Accessibility](ACCESSIBILITY.md)
+- [Contributing](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security Policy](SECURITY.md)
+
+---
+
 ## Ownership & License
 
 **Copyright (c) 2026 Super Sfera LLC.**
