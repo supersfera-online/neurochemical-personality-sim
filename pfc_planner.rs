@@ -1,6 +1,7 @@
 // ======================================================================
 // ЭТАП 2: PFC Planner на базе ядра Evolution (SupersphereEngine)
-// Совместим по публичному API с agent.rs и остальными модулями проекта.
+// Адаптирован под мир без стен и 4 семантические стратегии Action:
+//   0: Explore, 1: ApproachSocial, 2: Withdraw, 3: Aggressive
 //
 // Что реализовано:
 //   1. Битовое ядро Evolution (u64): прямой проход эпох (_unfold), матрица
@@ -10,14 +11,13 @@
 //      и поддержка расходуемых фактов (consumes).
 //   2. Семантика Supersphere: сначала минимизируется длина пути (steps),
 //      при равной длине выбирается меньшая суммарная сложность (mass).
-//   3. Замкнутый граф нейрохимических предикатов без провала планирования
-//      при cortisol > 0.6 и homeo.safety >= 0.3, плюс связь с гиппокампальным
-//      ацетилхолином (ACh -> knowledge_gained).
-//   4. Продвижение по шагам внутри plan_cached по актуальной битовой маске
-//      мира без аллокаций HashSet<String> на каждом тике и мгновенный сброс
-//      кэша при нарушении предусловий текущего шага внешней угрозой.
-//   5. Исправленный gate_action (не сбивает оптимальный ход в однородной
-//      зоне угрозы) и защита от выбора стены (NEG_INFINITY вместо -10.0).
+//   3. Замкнутый граф нейрохимических предикатов: корректное распознавание
+//      достигнутого гомеостаза (FACT_HOMEOSTASIS_STABLE возвращает None и
+//      отдаёт управление RL² + HRL), реакция на смену top_goal без задержки TTL
+//      и связь с гиппокампальным ацетилхолином (ACh -> knowledge_gained).
+//   4. Семантический скоринг apply_plan_step и стресс-вето gate_action:
+//      подавление Action::Aggressive при стрессе и согласование шагов GOAP
+//      с поведенческими стратегиями агента.
 // ======================================================================
 
 use std::cmp::{Ordering, Reverse};
@@ -27,6 +27,7 @@ use rand::Rng;
 
 use crate::homeostasis::HomeostaticState;
 use crate::neurochemistry::NeurochemicalState;
+use crate::world::Action;
 
 const MAX_FACTS: usize = 64;
 const MAX_RULES: usize = 64;
@@ -69,10 +70,10 @@ fn makers_lex_lt(mask_a: u64, mask_b: u64) -> bool {
     (mask_a & (1_u64 << lowest)) != 0
 }
 
+/// Оценка последствий одной из 4 поведенческих стратегий агента (без стен)
 #[derive(Debug, Clone, Copy)]
 pub struct StepOption {
     pub action: i64,
-    pub blocked: bool,
     pub threat: f32,
     pub social: f32,
     pub unvisited: bool,
@@ -105,6 +106,7 @@ impl ValueRule {
         }
     }
 
+    #[allow(dead_code)]
     pub const fn with_consumes(
         name: &'static str,
         preconditions: &'static [&'static str],
@@ -123,6 +125,7 @@ impl ValueRule {
 }
 
 /// Результат анализа достижимости домена (аналог `supersphere_analyze_domain`)
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainAnalysis {
     pub reachable_facts: Vec<&'static str>,
@@ -158,20 +161,20 @@ const FACT_EXPERIENCE_STORED: usize = 14;
 
 const BUILTIN_FACTS: [&str; 15] = [
     "unsafe",
-    "safe",
-    "safety_met",
-    "isolated",
-    "social_met",
-    "under_threat",
-    "stress_reduced",
-    "curious",
-    "reward_signal",
-    "serotonin_high",
-    "knowledge_gained",
-    "homeostasis_stable",
-    "cooperation_done",
-    "reward_obtained",
-    "experience_stored",
+"safe",
+"safety_met",
+"isolated",
+"social_met",
+"under_threat",
+"stress_reduced",
+"curious",
+"reward_signal",
+"serotonin_high",
+"knowledge_gained",
+"homeostasis_stable",
+"cooperation_done",
+"reward_obtained",
+"experience_stored",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,18 +305,18 @@ impl Ord for PathEntry {
     fn cmp(&self, other: &Self) -> Ordering {
         (
             self.bound_steps,
-            self.bound_price,
-            self.neg_len,
-            self.unknown_flag,
-            self.order,
+         self.bound_price,
+         self.neg_len,
+         self.unknown_flag,
+         self.order,
         )
-            .cmp(&(
-                other.bound_steps,
-                other.bound_price,
-                other.neg_len,
-                other.unknown_flag,
-                other.order,
-            ))
+        .cmp(&(
+            other.bound_steps,
+            other.bound_price,
+            other.neg_len,
+            other.unknown_flag,
+            other.order,
+        ))
     }
 }
 
@@ -417,8 +420,7 @@ impl<'a> Evolution<'a> {
 
         let mut share = [0.0_f64; MAX_FACTS];
         let mut toll = [0.0_f64; MAX_FACTS];
-        for fact in 0..MAX_FACTS {
-            let makers = sources[fact];
+        for (fact, &makers) in sources.iter().enumerate() {
             if makers != 0 && (symmetry & (1_u64 << fact)) == 0 {
                 let mut max_new = 1_u32;
                 let mut min_toll = f64::INFINITY;
@@ -531,6 +533,7 @@ impl<'a> Evolution<'a> {
         true
     }
 
+    #[allow(dead_code)]
     fn reachable_mask(&mut self) -> u64 {
         if !self.spends {
             return self.reached;
@@ -710,7 +713,10 @@ impl<'a> Evolution<'a> {
             shares += self.share[f];
             total_toll += self.toll[f];
         }
-        let max_era = BitIter(goals).map(|f| u32::from(self.era[f])).max().unwrap_or(0);
+        let max_era = BitIter(goals)
+        .map(|f| u32::from(self.era[f]))
+        .max()
+        .unwrap_or(0);
         let share_steps = (shares - 1e-9).max(0.0).ceil() as u32;
         (max_era.max(share_steps), total_toll)
     }
@@ -722,7 +728,7 @@ impl<'a> Evolution<'a> {
         if let Some(&cached) = self.known.get(&goals) {
             return Ok(match cached {
                 KnownCost::Solved(s, p) => Some((s, p as f64 / PRICE_SCALE)),
-                KnownCost::Collapse => None,
+                      KnownCost::Collapse => None,
             });
         }
         if self.plain && goals.count_ones() < 2 {
@@ -743,10 +749,10 @@ impl<'a> Evolution<'a> {
         frontier.push(Reverse(CostEntry {
             est_steps: init_steps,
             est_price: scale_price(init_price),
-            neg_done: 0,
-            order,
-            paid: 0.0,
-            way_idx: 0,
+                              neg_done: 0,
+                              order,
+                              paid: 0.0,
+                              way_idx: 0,
         }));
         order += 1;
 
@@ -785,7 +791,7 @@ impl<'a> Evolution<'a> {
                 }
                 return Ok(match self.known.get(&goals).copied() {
                     Some(KnownCost::Solved(s, p)) => Some((s, p as f64 / PRICE_SCALE)),
-                    _ => None,
+                          _ => None,
                 });
             }
 
@@ -816,10 +822,10 @@ impl<'a> Evolution<'a> {
                 frontier.push(Reverse(CostEntry {
                     est_steps: done + steps_left,
                     est_price: scale_price(paid + price_left),
-                    neg_done: -(done as i32),
-                    order,
-                    paid,
-                    way_idx,
+                                      neg_done: -(done as i32),
+                                      order,
+                                      paid,
+                                      way_idx,
                 }));
                 order += 1;
             }
@@ -887,8 +893,8 @@ impl<'a> Evolution<'a> {
     fn find_paths(&mut self, target: u64, limit: usize) -> (Vec<InlinePath>, bool) {
         let mut results = Vec::new();
         let complete = self
-            .find_paths_into(target, limit, &mut results)
-            .unwrap_or(false);
+        .find_paths_into(target, limit, &mut results)
+        .unwrap_or(false);
         (results, complete)
     }
 
@@ -914,15 +920,15 @@ impl<'a> Evolution<'a> {
         frontier.push(Reverse(PathEntry {
             bound_steps: init_steps,
             bound_price: scale_price(init_price),
-            neg_len: 0,
-            unknown_flag: u8::from(!self.known.contains_key(&goals)),
-            order,
-            price: 0.0,
-            goals,
-            path: InlinePath::empty(),
-            trail: [0; MAX_PLAN_STEPS],
-            trail_len: 0,
-            uses: [0; MAX_PLAN_STEPS],
+                              neg_len: 0,
+                              unknown_flag: u8::from(!self.known.contains_key(&goals)),
+                              order,
+                              price: 0.0,
+                              goals,
+                              path: InlinePath::empty(),
+                              trail: [0; MAX_PLAN_STEPS],
+                              trail_len: 0,
+                              uses: [0; MAX_PLAN_STEPS],
         }));
         order += 1;
 
@@ -942,9 +948,9 @@ impl<'a> Evolution<'a> {
                     bound_steps: total_steps,
                     bound_price: total_price,
                     neg_len: -(entry.path.len() as i32),
-                    unknown_flag: u8::from(!self.known.contains_key(&entry.goals)),
-                    order,
-                    ..entry
+                                      unknown_flag: u8::from(!self.known.contains_key(&entry.goals)),
+                                      order,
+                                      ..entry
                 }));
                 order += 1;
                 continue;
@@ -977,12 +983,12 @@ impl<'a> Evolution<'a> {
                 if next_trail[..next_trail_len as usize]
                     .iter()
                     .any(|&later| (earlier & later) == later)
-                {
-                    continue;
-                }
-                let Some(next_path) = entry.path.prepend(i as u8) else {
-                    continue;
-                };
+                    {
+                        continue;
+                    }
+                    let Some(next_path) = entry.path.prepend(i as u8) else {
+                        continue;
+                    };
                 let Some(still) = self.purpose(i, entry.goals, &entry.path, &entry.uses) else {
                     continue;
                 };
@@ -996,21 +1002,21 @@ impl<'a> Evolution<'a> {
                 let least_steps = next_path.len() as u32 + steps_left;
                 let least_price = scale_price(paid + price_left);
                 let (bound_steps, bound_price) =
-                    (total_steps, total_price).max((least_steps, least_price));
+                (total_steps, total_price).max((least_steps, least_price));
 
                 self.spend(1 + (next_path.len() as i32) / 32)?;
                 frontier.push(Reverse(PathEntry {
                     bound_steps,
                     bound_price,
                     neg_len: -(next_path.len() as i32),
-                    unknown_flag: u8::from(!self.known.contains_key(&earlier)),
-                    order,
-                    price: paid,
-                    goals: earlier,
-                    path: next_path,
-                    trail: next_trail,
-                    trail_len: next_trail_len,
-                    uses: still,
+                                      unknown_flag: u8::from(!self.known.contains_key(&earlier)),
+                                      order,
+                                      price: paid,
+                                      goals: earlier,
+                                      path: next_path,
+                                      trail: next_trail,
+                                      trail_len: next_trail_len,
+                                      uses: still,
                 }));
                 order += 1;
             }
@@ -1035,8 +1041,8 @@ impl PfcPlanner {
     pub fn new(rules: Vec<ValueRule>) -> Self {
         assert!(
             rules.len() <= MAX_RULES,
-            "PfcPlanner supports up to {MAX_RULES} ValueRules (got {})",
-            rules.len()
+                "PfcPlanner supports up to {MAX_RULES} ValueRules (got {})",
+                rules.len()
         );
 
         let mut vocab: Vec<&'static str> = Vec::with_capacity(32);
@@ -1077,7 +1083,7 @@ impl PfcPlanner {
             for &c in rule.consumes {
                 consumes |= 1_u64 << intern(c);
             }
-            // Точная семантика InformationRemnant: consumes входят в pre и исчезают, если не входят в eff
+            // Семантика InformationRemnant: consumes входят в pre и исчезают, если не входят в eff
             pre |= consumes;
             let use_mask = consumes & !eff;
 
@@ -1107,51 +1113,52 @@ impl PfcPlanner {
     pub fn default_personality() -> Self {
         PfcPlanner::new(vec![
             ValueRule::new("reduce_stress", &["under_threat"], &["stress_reduced"], 0.8),
-            ValueRule::new(
-                "meet_safety_need",
-                &["unsafe"],
-                &["safety_met", "safe"],
-                0.9,
-            ),
-            ValueRule::new(
-                "restore_homeostasis",
-                &["stress_reduced", "safety_met"],
-                &["homeostasis_stable", "serotonin_high"],
-                1.0,
-            ),
-            ValueRule::new(
-                "exploit_reward",
-                &["reward_signal", "safe"],
-                &["reward_obtained"],
-                1.0,
-            ),
-            ValueRule::new(
-                "explore_novelty",
-                &["curious", "safe"],
-                &["knowledge_gained"],
-                1.1,
-            ),
-            ValueRule::new(
-                "seek_social_bond",
-                &["isolated"],
-                &["social_met", "serotonin_high"],
-                1.2,
-            ),
-            ValueRule::new(
-                "cooperate",
-                &["social_met", "serotonin_high", "safe"],
-                &["cooperation_done"],
-                1.2,
-            ),
-            ValueRule::new(
-                "consolidate_memory",
-                &["knowledge_gained"],
-                &["experience_stored"],
-                1.3,
-            ),
+                        ValueRule::new(
+                            "meet_safety_need",
+                            &["unsafe"],
+                            &["safety_met", "safe"],
+                            0.9,
+                        ),
+                        ValueRule::new(
+                            "restore_homeostasis",
+                            &["stress_reduced", "safety_met"],
+                            &["homeostasis_stable", "serotonin_high"],
+                            1.0,
+                        ),
+                        ValueRule::new(
+                            "exploit_reward",
+                            &["reward_signal", "safe"],
+                            &["reward_obtained"],
+                            1.0,
+                        ),
+                        ValueRule::new(
+                            "explore_novelty",
+                            &["curious", "safe"],
+                            &["knowledge_gained"],
+                            1.1,
+                        ),
+                        ValueRule::new(
+                            "seek_social_bond",
+                            &["isolated"],
+                            &["social_met", "serotonin_high"],
+                            1.2,
+                        ),
+                        ValueRule::new(
+                            "cooperate",
+                            &["social_met", "serotonin_high", "safe"],
+                            &["cooperation_done"],
+                            1.2,
+                        ),
+                        ValueRule::new(
+                            "consolidate_memory",
+                            &["knowledge_gained"],
+                            &["experience_stored"],
+                            1.3,
+                        ),
         ])
     }
 
+    #[allow(dead_code)]
     pub fn rules(&self) -> &[ValueRule] {
         &self.rules
     }
@@ -1201,20 +1208,32 @@ impl PfcPlanner {
             mask |= 1_u64 << FACT_KNOWLEDGE_GAINED;
         }
 
-        mask
+        // Когда агент действительно спокоен и гомеостаз устойчив, цель homeostasis_stable уже достигнута:
+        // plan_cached вернёт None и не будет перехватывать управление у обученной политики RL² + HRL.
+        if homeo.safety >= 0.6
+            && homeo.social_connection >= 0.4
+            && cortisol <= 0.45
+            && serotonin > 0.5
+            {
+                mask |= 1_u64 << FACT_HOMEOSTASIS_STABLE;
+            }
+
+            mask
     }
 
     /// Конвертирует нейрохимию и гомеостаз в символьное множество (обратная совместимость API)
+    #[allow(dead_code)]
     pub fn derive_world_state(
         neuro: &NeurochemicalState,
         homeo: &HomeostaticState,
     ) -> HashSet<String> {
         let mask = Self::derive_world_mask(neuro, homeo);
         BitIter(mask)
-            .filter_map(|idx| BUILTIN_FACTS.get(idx).map(|s| (*s).to_string()))
-            .collect()
+        .filter_map(|idx| BUILTIN_FACTS.get(idx).map(|s| (*s).to_string()))
+        .collect()
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn mask_from_set(&self, world_state: &HashSet<String>) -> u64 {
         let mut mask = 0_u64;
@@ -1226,6 +1245,7 @@ impl PfcPlanner {
         mask
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn target_mask_for_set(&self, target: &[&str], world_state: &HashSet<String>) -> Option<u64> {
         let mut mask = 0_u64;
@@ -1240,6 +1260,7 @@ impl PfcPlanner {
     }
 
     /// Поиск кратчайшего (а при равенстве — наименее сложного по сумме `mass`) плана
+    #[allow(dead_code)]
     pub fn plan(
         &self,
         target: &[&str],
@@ -1252,14 +1273,15 @@ impl PfcPlanner {
         let first = paths.first()?;
         Some(
             first
-                .as_slice()
-                .iter()
-                .map(|&id| self.compiled[id as usize].name)
-                .collect(),
+            .as_slice()
+            .iter()
+            .map(|&id| self.compiled[id as usize].name)
+            .collect(),
         )
     }
 
     /// Перечисление до `limit` минимальных путей (аналог `SupersphereEngine::all_paths`)
+    #[allow(dead_code)]
     pub fn all_paths(
         &self,
         target: &[&str],
@@ -1273,18 +1295,19 @@ impl PfcPlanner {
         let mut evo = Evolution::new(&self.compiled, symmetry, DEFAULT_EFFORT);
         let (paths, complete) = evo.find_paths(target_mask, limit.max(1));
         let named = paths
-            .into_iter()
-            .map(|p| {
-                p.as_slice()
-                    .iter()
-                    .map(|&id| self.compiled[id as usize].name)
-                    .collect()
-            })
-            .collect();
+        .into_iter()
+        .map(|p| {
+            p.as_slice()
+            .iter()
+            .map(|&id| self.compiled[id as usize].name)
+            .collect()
+        })
+        .collect();
         (named, complete)
     }
 
     /// Анализ достижимости домена (аналог `supersphere_analyze_domain`)
+    #[allow(dead_code)]
     pub fn analyze_domain(&self, world_state: &HashSet<String>) -> DomainAnalysis {
         let symmetry = self.mask_from_set(world_state);
         let mut evo = Evolution::new(&self.compiled, symmetry, 0);
@@ -1303,9 +1326,9 @@ impl PfcPlanner {
 
         let unreachable_mask = all_pre & !reachable & !all_effects;
         let mut reachable_facts: Vec<&'static str> =
-            BitIter(reachable).map(|i| self.vocab[i]).collect();
+        BitIter(reachable).map(|i| self.vocab[i]).collect();
         let mut unreachable_preconditions: Vec<&'static str> =
-            BitIter(unreachable_mask).map(|i| self.vocab[i]).collect();
+        BitIter(unreachable_mask).map(|i| self.vocab[i]).collect();
         reachable_facts.sort_unstable();
         unreachable_preconditions.sort_unstable();
 
@@ -1333,7 +1356,7 @@ impl PfcPlanner {
         if dopamine > 0.65 {
             return "reward_obtained";
         }
-        if homeo.curiosity > 0.6 && dopamine > 0.5 {
+        if (homeo.curiosity > 0.6 && dopamine > 0.5) || homeo.curiosity > 0.75 {
             return "experience_stored";
         }
         "homeostasis_stable"
@@ -1350,15 +1373,16 @@ impl PfcPlanner {
                 continue;
             }
             // Если предусловия текущего очередного шага истинны — выполняем его;
-            // если нарушены внешним событием (например, внезапной угрозой) — нужен реплан
+            // если нарушены внешним событием — нужен реплан
             return ((r.pre & !world_mask) == 0).then_some(r.name);
         }
         None
     }
 
     /// Кэшированное планирование без аллокаций строк на тике:
-    /// продвигается по шагам плана по мере достижения промежуточных фактов
-    /// и мгновенно перестраивает план при срыве предусловий или срочной угрозе.
+    /// продвигается по шагам плана по мере достижения промежуточных фактов,
+    /// мгновенно перестраивает план при смене `top_goal` или срыве предусловий
+    /// и возвращает `None`, если целевое состояние уже достигнуто.
     pub fn plan_cached(
         &mut self,
         neuro: &NeurochemicalState,
@@ -1366,28 +1390,34 @@ impl PfcPlanner {
     ) -> Option<&'static str> {
         let world_mask = Self::derive_world_mask(neuro, homeo);
         let top_goal = Self::current_top_goal(neuro, homeo);
-        let urgent = homeo.safety < 0.3 || neuro.cortisol_level() > 0.6;
-
-        let active_step = if self.plan_ttl > 0
-            && !self.cached_rule_ids.is_empty()
-            && !(urgent && self.cached_goal != Some(top_goal))
-        {
-            self.active_cached_step(world_mask)
-        } else {
-            None
-        };
-
-        if let Some(step_name) = active_step {
-            self.plan_ttl -= 1;
-            return Some(step_name);
-        }
-
-        self.cached_goal = Some(top_goal);
-        self.cached_plan.clear();
-        self.cached_rule_ids.clear();
 
         if let Some(&goal_bit_idx) = self.fact_index.get(top_goal) {
             let target_mask = 1_u64 << goal_bit_idx;
+
+            // Если текущая цель уже выполнена (например, гомеостаз устойчив),
+            // ПФК не вмешивается и отдаёт управление обученной политике RL² + HRL.
+            if (target_mask & !world_mask) == 0 {
+                self.cached_goal = Some(top_goal);
+                self.cached_plan.clear();
+                self.cached_rule_ids.clear();
+                self.plan_ttl = 0;
+                return None;
+            }
+
+            if self.plan_ttl > 0
+                && !self.cached_rule_ids.is_empty()
+                && self.cached_goal == Some(top_goal)
+                {
+                    if let Some(step_name) = self.active_cached_step(world_mask) {
+                        self.plan_ttl -= 1;
+                        return Some(step_name);
+                    }
+                }
+
+                self.cached_goal = Some(top_goal);
+            self.cached_plan.clear();
+            self.cached_rule_ids.clear();
+
             let mut evo = Evolution::new(&self.compiled, world_mask, DEFAULT_EFFORT);
             let (paths, _) = evo.find_paths(target_mask, 1);
             if let Some(first_path) = paths.first() {
@@ -1396,14 +1426,20 @@ impl PfcPlanner {
                     self.cached_plan.push(self.compiled[id as usize].name);
                 }
             }
+        } else {
+            self.cached_goal = Some(top_goal);
+            self.cached_plan.clear();
+            self.cached_rule_ids.clear();
+            self.plan_ttl = 0;
+            return None;
         }
 
         self.plan_ttl = 6;
         self.active_cached_step(world_mask)
-            .or_else(|| self.cached_plan.first().copied())
+        .or_else(|| self.cached_plan.first().copied())
     }
 
-    /// Переводит шаг плана в конкретное направление по реальным 4 соседним клеткам
+    /// Переводит текущий шаг плана GOAP в одну из 4 поведенческих стратегий `Action`
     pub fn apply_plan_step(
         plan_step: Option<&'static str>,
         raw_action: i64,
@@ -1425,16 +1461,59 @@ impl PfcPlanner {
         };
 
         let score = |o: &StepOption| -> f32 {
-            if o.blocked {
-                return f32::NEG_INFINITY;
-            }
+            let semantic = Action::from_index(o.action);
             match step {
-                "reduce_stress" | "meet_safety_need" | "restore_homeostasis" => -o.threat * 5.0,
-                "seek_social_bond" | "cooperate" => o.social * 3.0 - o.threat * 2.0,
-                "explore_novelty" | "consolidate_memory" => {
-                    (if o.unvisited { 1.0 } else { 0.0 }) - o.threat * 2.0
+                "reduce_stress" | "meet_safety_need" => {
+                    let intent = match semantic {
+                        Action::Withdraw => 0.35,
+                        Action::Explore => 0.15,
+                        Action::ApproachSocial => 0.0,
+                        Action::Aggressive => -0.80,
+                    };
+                    -o.threat * 5.0 + intent
                 }
-                "exploit_reward" => -o.threat * 1.5,
+                "restore_homeostasis" => {
+                    let penalty = if semantic == Action::Aggressive {
+                        -0.50
+                    } else {
+                        0.0
+                    };
+                    -o.threat * 4.0 + o.social * 0.8 + penalty
+                }
+                "seek_social_bond" | "cooperate" => {
+                    let bonus = if semantic == Action::ApproachSocial {
+                        0.25
+                    } else {
+                        0.0
+                    };
+                    o.social * 3.0 - o.threat * 2.0 + bonus
+                }
+                "explore_novelty" => {
+                    let novelty = if o.unvisited { 1.0 } else { 0.0 };
+                    let bonus = if semantic == Action::Explore {
+                        0.25
+                    } else {
+                        0.0
+                    };
+                    novelty - o.threat * 2.0 + o.social * 0.5 + bonus
+                }
+                "consolidate_memory" => {
+                    let intent = match semantic {
+                        Action::Explore | Action::Withdraw => 0.25,
+                        Action::ApproachSocial => 0.10,
+                        Action::Aggressive => -0.60,
+                    };
+                    -o.threat * 3.0 + o.social * 0.5 + intent
+                }
+                "exploit_reward" => {
+                    let intent = match semantic {
+                        Action::Aggressive => 0.65,
+                        Action::Explore => 0.35,
+                        Action::ApproachSocial => 0.20 + o.social.max(0.0) * 0.5,
+                        Action::Withdraw => -0.25,
+                    };
+                    intent - o.threat * 1.5
+                }
                 _ => 0.0,
             }
         };
@@ -1450,8 +1529,8 @@ impl PfcPlanner {
         Self::pick_random_best(options, score, raw_action, rng)
     }
 
-    /// Вето опасного хода при остром стрессе: вмешивается только тогда,
-    /// когда существует строго более безопасная проходимая клетка.
+    /// Стресс-вето ПФК: при остром стрессе блокирует `Action::Aggressive`
+    /// и переводит агента на строго более безопасную стратегию, если она доступна.
     pub fn gate_action(
         &self,
         proposed: i64,
@@ -1482,22 +1561,31 @@ impl PfcPlanner {
             return proposed;
         };
 
-        let min_threat = options
-            .iter()
-            .filter(|o| !o.blocked)
-            .map(|o| o.threat)
-            .fold(f32::INFINITY, f32::min);
-
+        let min_threat = options.iter().map(|o| o.threat).fold(f32::INFINITY, f32::min);
         if !min_threat.is_finite() {
             return proposed;
         }
 
-        if (opt.blocked && min_threat == 0.0)
-            || (opt.threat > 1e-4 && opt.threat > min_threat + 1e-4)
-        {
+        let is_aggressive = Action::from_index(proposed) == Action::Aggressive;
+        let has_safer = opt.threat > 1e-4 && opt.threat > min_threat + 1e-4;
+        let has_non_aggressive_safe = options.iter().any(|o| {
+            Action::from_index(o.action) != Action::Aggressive && o.threat <= min_threat + 1e-4
+        });
+
+        if has_safer || (is_aggressive && has_non_aggressive_safe) {
             return Self::pick_random_best(
                 options,
-                |o| if o.blocked { f32::NEG_INFINITY } else { -o.threat },
+                |o| {
+                    if o.threat > min_threat + 1e-4 {
+                        return f32::NEG_INFINITY;
+                    }
+                    match Action::from_index(o.action) {
+                        Action::Aggressive => f32::NEG_INFINITY,
+                        Action::Withdraw => 0.30 + o.social * 0.2,
+                        Action::Explore => 0.15 + o.social * 0.2,
+                        Action::ApproachSocial => 0.10 + o.social * 0.2,
+                    }
+                },
                 proposed,
                 rng,
             );
@@ -1509,8 +1597,8 @@ impl PfcPlanner {
     fn pick_random_best(
         options: &[StepOption; 4],
         score: impl Fn(&StepOption) -> f32,
-        fallback: i64,
-        rng: &mut impl Rng,
+                        fallback: i64,
+                        rng: &mut impl Rng,
     ) -> i64 {
         let best = options.iter().map(&score).fold(f32::NEG_INFINITY, f32::max);
         if !best.is_finite() {
@@ -1538,14 +1626,33 @@ impl PfcPlanner {
 mod tests {
     use super::*;
 
-    fn empty_options() -> [StepOption; 4] {
-        std::array::from_fn(|i| StepOption {
-            action: i64::try_from(i).expect("action index fits in i64"),
-            blocked: false,
-            threat: 0.0,
-            social: 0.0,
-            unvisited: true,
-        })
+    fn default_semantic_options() -> [StepOption; 4] {
+        [
+            StepOption {
+                action: Action::Explore.to_index(),
+                threat: 0.0,
+                social: 0.0,
+                unvisited: true,
+            },
+            StepOption {
+                action: Action::ApproachSocial.to_index(),
+                threat: 0.0,
+                social: 0.3,
+                unvisited: true,
+            },
+            StepOption {
+                action: Action::Withdraw.to_index(),
+                threat: 0.0,
+                social: -0.1,
+                unvisited: false,
+            },
+            StepOption {
+                action: Action::Aggressive.to_index(),
+                threat: 0.0,
+                social: -0.6,
+                unvisited: true,
+            },
+        ]
     }
 
     #[test]
@@ -1554,7 +1661,6 @@ mod tests {
         let mut neuro = NeurochemicalState::new();
         let mut homeo = HomeostaticState::new();
 
-        // Раньше при homeo.safety >= 0.3 и cortisol > 0.6 план возвращал None
         homeo.safety = 0.85;
         neuro.cortisol.regions.get_mut("systemic").unwrap().concentration = 0.80;
 
@@ -1573,28 +1679,57 @@ mod tests {
 
         homeo.curiosity = 0.9;
         neuro
-            .dopamine
-            .regions
-            .get_mut("nucleus_accumbens")
-            .unwrap()
-            .concentration = 0.58;
+        .dopamine
+        .regions
+        .get_mut("nucleus_accumbens")
+        .unwrap()
+        .concentration = 0.58;
 
-        assert_eq!(
-            planner.plan_cached(&neuro, &homeo),
-            Some("explore_novelty")
-        );
+        assert_eq!(planner.plan_cached(&neuro, &homeo), Some("explore_novelty"));
 
         // Всплеск ACh в гиппокампе (> 0.42) даёт факт knowledge_gained -> переход к consolidate_memory
         neuro
-            .acetylcholine
-            .regions
-            .get_mut("hippocampus")
-            .unwrap()
-            .concentration = 0.50;
+        .acetylcholine
+        .regions
+        .get_mut("hippocampus")
+        .unwrap()
+        .concentration = 0.50;
 
         assert_eq!(
             planner.plan_cached(&neuro, &homeo),
-            Some("consolidate_memory")
+                   Some("consolidate_memory")
+        );
+    }
+
+    #[test]
+    fn stable_homeostasis_yields_none_and_reacts_immediately_to_new_goal() {
+        let mut planner = PfcPlanner::default_personality();
+        let mut neuro = NeurochemicalState::new();
+        let mut homeo = HomeostaticState::new();
+
+        homeo.safety = 0.80;
+        homeo.social_connection = 0.60;
+        homeo.curiosity = 0.30;
+        for region in neuro.cortisol.regions.values_mut() {
+            region.concentration = 0.25;
+        }
+        for region in neuro.serotonin.regions.values_mut() {
+            region.concentration = 0.65;
+        }
+
+        // Гомеостаз уже достигнут — ПФК не перехватывает управление у RL² + HRL
+        assert_eq!(planner.plan_cached(&neuro, &homeo), None);
+
+        // Даже если сначала шёл план restore_homeostasis, резкое падение соцсвязи сразу меняет план
+        homeo.safety = 0.45; // < 0.6, запускает restore_homeostasis
+        assert_eq!(
+            planner.plan_cached(&neuro, &homeo),
+                   Some("restore_homeostasis")
+        );
+        homeo.social_connection = 0.15; // новая цель cooperation_done без ожидания TTL
+        assert_eq!(
+            planner.plan_cached(&neuro, &homeo),
+                   Some("seek_social_bond")
         );
     }
 
@@ -1602,44 +1737,44 @@ mod tests {
     fn supersphere_consumes_detects_resource_mutex_and_picks_cheaper_tie() {
         let planner = PfcPlanner::new(vec![
             ValueRule::with_consumes("spend_a_expensive", &[], &["goal_x"], &["token"], 3.0),
-            ValueRule::with_consumes("spend_a_cheap", &[], &["goal_x"], &["token"], 1.0),
-            ValueRule::with_consumes("spend_b", &[], &["goal_y"], &["token"], 1.0),
+                                      ValueRule::with_consumes("spend_a_cheap", &[], &["goal_x"], &["token"], 1.0),
+                                      ValueRule::with_consumes("spend_b", &[], &["goal_y"], &["token"], 1.0),
         ]);
         let ws = HashSet::from(["token".to_string()]);
 
-        // Из двух одношаговых путей к goal_x выбирается более дешёвый по mass
-        assert_eq!(
-            planner.plan(&["goal_x"], &ws),
-            Some(vec!["spend_a_cheap"])
-        );
-
-        // Один расходуемый token нельзя потратить дважды на goal_x и goal_y одновременно
+        assert_eq!(planner.plan(&["goal_x"], &ws), Some(vec!["spend_a_cheap"]));
         assert_eq!(planner.plan(&["goal_x", "goal_y"], &ws), None);
     }
 
     #[test]
-    fn gate_action_preserves_best_choice_in_uniform_threat_and_avoids_walls_at_high_threat() {
+    fn gate_action_vetoes_aggression_under_stress_and_preserves_safe_social_choice() {
         let planner = PfcPlanner::default_personality();
         let mut neuro = NeurochemicalState::new();
         let mut homeo = HomeostaticState::new();
         homeo.safety = 0.15;
         neuro.cortisol.regions.get_mut("systemic").unwrap().concentration = 0.95;
 
-        let mut opts = empty_options();
-        // Стена не должна выигрывать даже при экстремальной угрозе > 2.0
-        opts[0].blocked = true;
-        opts[1].threat = 5.0;
-        opts[2].threat = 0.2;
-        opts[2].social = 1.0;
-        opts[3].threat = 0.2;
-        opts[3].social = 0.0;
+        let mut opts = default_semantic_options();
+        opts[0].threat = 0.8; // Explore — опасно
+        opts[1].threat = 0.2; // ApproachSocial — минимальная доступная угроза + высокий соцбонус
+        opts[1].social = 1.0;
+        opts[2].threat = 0.2; // Withdraw — минимальная доступная угроза
+        opts[3].threat = 0.2; // Aggressive — та же угроза, но должна блокироваться при остром стрессе
 
-        // Стена отвергается несмотря на threat = 5.0 > 2.0
-        let step_choice = PfcPlanner::apply_plan_step(Some("seek_social_bond"), 0, &opts);
-        assert_eq!(step_choice, 2);
+        let step_choice = PfcPlanner::apply_plan_step(
+            Some("seek_social_bond"),
+                                                      Action::Aggressive.to_index(),
+                                                      &opts,
+        );
+        assert_eq!(step_choice, Action::ApproachSocial.to_index());
 
-        // Клетка 2 уже имеет минимальную доступную угрозу (0.2) и соцбонус — вето её не затирает
-        let gated = planner.gate_action(step_choice, &opts, &neuro, &homeo);
-        assert_eq!(gated, 2);
+        // ApproachSocial уже имеет минимальную угрозу (0.2) и не агрессивен — вето его сохраняет
+        let gated_social = planner.gate_action(step_choice, &opts, &neuro, &homeo);
+        assert_eq!(gated_social, Action::ApproachSocial.to_index());
+
+        // Прямая попытка выбрать Aggressive при остром стрессе блокируется в пользу безопасного отхода
+        let gated_aggr =
+        planner.gate_action(Action::Aggressive.to_index(), &opts, &neuro, &homeo);
+        assert_eq!(gated_aggr, Action::Withdraw.to_index());
     }
 }
