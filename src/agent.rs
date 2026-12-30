@@ -414,7 +414,7 @@ impl PersonalityAgent {
 
             // 1: approach social — к партнёрам, моделям ToM и социальным зонам
             1 => {
-                let mut score = world.get_social_value(pos) * 0.5 - threat * 0.5 + tie;
+                let mut score = world.get_social_value(pos) * 0.1 - threat * 0.1 + tie;
                 if self.companion_in_zone(pos, step_agents) {
                     score += 1.0 + world.get_social_value(pos);
                 }
