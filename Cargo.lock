@@ -58,12 +58,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cargo-dependencies"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c274013d4f8960b2183ef7a357fb088ce31bf9583487efff4b51997b462e958"
-
-[[package]]
 name = "cc"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -515,7 +509,6 @@ dependencies = [
 name = "personality-rl"
 version = "0.1.0"
 dependencies = [
- "cargo-dependencies",
  "eyre",
  "mimalloc",
  "rand",
