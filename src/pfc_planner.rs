@@ -859,7 +859,7 @@ impl<'a> Evolution<'a> {
         let mut sub = Evolution::new(&own[..own_len], self.symmetry, self.effort);
         let res = sub.cost(target & !sub.lasting)?;
         self.effort = sub.effort;
-        Ok(res.is_some_and(|(steps, _)| steps as usize == path.len()))
+        Ok(res.map_or(false, |(steps, _)| steps as usize == path.len()))
     }
 
     fn purpose(
@@ -892,9 +892,10 @@ impl<'a> Evolution<'a> {
 
     fn find_paths(&mut self, target: u64, limit: usize) -> (Vec<InlinePath>, bool) {
         let mut results = Vec::new();
-        let complete = self
-        .find_paths_into(target, limit, &mut results)
-        .unwrap_or(false);
+        let complete = match self.find_paths_into(target, limit, &mut results) {
+            Ok(c) => c,
+            Err(Unfinished) => false,
+        };
         (results, complete)
     }
 
@@ -1339,27 +1340,45 @@ impl PfcPlanner {
         }
     }
 
+    /// Определяет приоритетную цель и её фиксированный бит в `BUILTIN_FACTS` без поиска в `HashMap`
+    #[inline]
+    fn current_top_goal_entry(
+        neuro: &NeurochemicalState,
+        homeo: &HomeostaticState,
+    ) -> (&'static str, usize) {
+        let cortisol = neuro.cortisol_level();
+        let dopamine = neuro.dopamine_level();
+
+        if homeo.safety < 0.3 || cortisol > 0.6 {
+            return (
+                BUILTIN_FACTS[FACT_HOMEOSTASIS_STABLE],
+                FACT_HOMEOSTASIS_STABLE,
+            );
+        }
+        if homeo.social_connection < 0.3 {
+            return (BUILTIN_FACTS[FACT_COOPERATION_DONE], FACT_COOPERATION_DONE);
+        }
+        if dopamine > 0.65 {
+            return (BUILTIN_FACTS[FACT_REWARD_OBTAINED], FACT_REWARD_OBTAINED);
+        }
+        if (homeo.curiosity > 0.6 && dopamine > 0.5) || homeo.curiosity > 0.75 {
+            return (
+                BUILTIN_FACTS[FACT_EXPERIENCE_STORED],
+                FACT_EXPERIENCE_STORED,
+            );
+        }
+        (
+            BUILTIN_FACTS[FACT_HOMEOSTASIS_STABLE],
+            FACT_HOMEOSTASIS_STABLE,
+        )
+    }
+
     /// Определяет приоритетную цель на основе нейрохимии и гомеостаза
     pub fn current_top_goal(
         neuro: &NeurochemicalState,
         homeo: &HomeostaticState,
     ) -> &'static str {
-        let cortisol = neuro.cortisol_level();
-        let dopamine = neuro.dopamine_level();
-
-        if homeo.safety < 0.3 || cortisol > 0.6 {
-            return "homeostasis_stable";
-        }
-        if homeo.social_connection < 0.3 {
-            return "cooperation_done";
-        }
-        if dopamine > 0.65 {
-            return "reward_obtained";
-        }
-        if (homeo.curiosity > 0.6 && dopamine > 0.5) || homeo.curiosity > 0.75 {
-            return "experience_stored";
-        }
-        "homeostasis_stable"
+        Self::current_top_goal_entry(neuro, homeo).0
     }
 
     /// Возвращает первый ещё не выполненный шаг кэшированного плана,
@@ -1379,7 +1398,7 @@ impl PfcPlanner {
         None
     }
 
-    /// Кэшированное планирование без аллокаций строк на тике:
+    /// Кэшированное планирование без аллокаций строк и без поиска в `HashMap` на тике:
     /// продвигается по шагам плана по мере достижения промежуточных фактов,
     /// мгновенно перестраивает план при смене `top_goal` или срыве предусловий
     /// и возвращает `None`, если целевое состояние уже достигнуто.
@@ -1389,44 +1408,13 @@ impl PfcPlanner {
         homeo: &HomeostaticState,
     ) -> Option<&'static str> {
         let world_mask = Self::derive_world_mask(neuro, homeo);
-        let top_goal = Self::current_top_goal(neuro, homeo);
+        let (top_goal, goal_bit_idx) = Self::current_top_goal_entry(neuro, homeo);
+        debug_assert_eq!(self.fact_index.get(top_goal), Some(&goal_bit_idx));
+        let target_mask = 1_u64 << goal_bit_idx;
 
-        if let Some(&goal_bit_idx) = self.fact_index.get(top_goal) {
-            let target_mask = 1_u64 << goal_bit_idx;
-
-            // Если текущая цель уже выполнена (например, гомеостаз устойчив),
-            // ПФК не вмешивается и отдаёт управление обученной политике RL² + HRL.
-            if (target_mask & !world_mask) == 0 {
-                self.cached_goal = Some(top_goal);
-                self.cached_plan.clear();
-                self.cached_rule_ids.clear();
-                self.plan_ttl = 0;
-                return None;
-            }
-
-            if self.plan_ttl > 0
-                && !self.cached_rule_ids.is_empty()
-                && self.cached_goal == Some(top_goal)
-                {
-                    if let Some(step_name) = self.active_cached_step(world_mask) {
-                        self.plan_ttl -= 1;
-                        return Some(step_name);
-                    }
-                }
-
-                self.cached_goal = Some(top_goal);
-            self.cached_plan.clear();
-            self.cached_rule_ids.clear();
-
-            let mut evo = Evolution::new(&self.compiled, world_mask, DEFAULT_EFFORT);
-            let (paths, _) = evo.find_paths(target_mask, 1);
-            if let Some(first_path) = paths.first() {
-                for &id in first_path.as_slice() {
-                    self.cached_rule_ids.push(id);
-                    self.cached_plan.push(self.compiled[id as usize].name);
-                }
-            }
-        } else {
+        // Если текущая цель уже выполнена (например, гомеостаз устойчив),
+        // ПФК не вмешивается и отдаёт управление обученной политике RL² + HRL.
+        if (target_mask & !world_mask) == 0 {
             self.cached_goal = Some(top_goal);
             self.cached_plan.clear();
             self.cached_rule_ids.clear();
@@ -1434,9 +1422,32 @@ impl PfcPlanner {
             return None;
         }
 
+        if self.plan_ttl > 0
+            && !self.cached_rule_ids.is_empty()
+            && self.cached_goal == Some(top_goal)
+        {
+            if let Some(step_name) = self.active_cached_step(world_mask) {
+                self.plan_ttl -= 1;
+                return Some(step_name);
+            }
+        }
+
+        self.cached_goal = Some(top_goal);
+        self.cached_plan.clear();
+        self.cached_rule_ids.clear();
+
+        let mut evo = Evolution::new(&self.compiled, world_mask, DEFAULT_EFFORT);
+        let (paths, _) = evo.find_paths(target_mask, 1);
+        if let Some(first_path) = paths.first() {
+            for &id in first_path.as_slice() {
+                self.cached_rule_ids.push(id);
+                self.cached_plan.push(self.compiled[id as usize].name);
+            }
+        }
+
         self.plan_ttl = 6;
         self.active_cached_step(world_mask)
-        .or_else(|| self.cached_plan.first().copied())
+            .or_else(|| self.cached_plan.first().copied())
     }
 
     /// Переводит текущий шаг плана GOAP в одну из 4 поведенческих стратегий `Action`
