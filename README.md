@@ -162,7 +162,7 @@ The runs differ in world size and implementation, so this comparison is historic
 
 ## 6. Technical Report & Citation
 
-The full 13-page quantitative report of the 50,000-step run is available in [Current Report (PDF)](static/pdfs/report_20261230.pdf). The earlier [53,000-Step Baseline Report (PDF)](static/pdfs/report_53k.pdf) remains available.
+The full 13-page quantitative report of the 50,000-step run is available in [Current Report (PDF)](static/pdfs/report_20261230.pdf).
 
 ```bibtex
 @software{supersfera2026neurochemical,

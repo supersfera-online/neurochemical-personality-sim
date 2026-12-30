@@ -18,7 +18,7 @@ We aim to keep the documentation and outputs of the Neurochemical Personality Si
 
 ## Reporting barriers
 
-If you encounter an accessibility barrier, please open a [GitHub Issue](https://github.com/supersfera-online/neurochemical-personality-sim/issues). Add the label or the word "accessibility" to the issue title.
+If you encounter an accessibility barrier, please open a [GitHub Issue](https://github.com/supersfera-online/neurochemical-personality-sim/issues). Include the word "accessibility" in the issue title.
 
 Please describe:
 

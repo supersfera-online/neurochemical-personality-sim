@@ -6,8 +6,13 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  LIBTORCH_VERSION: "2.15.0"
+  LIBTORCH_CXX11_ABI: "1"
 
 jobs:
   build:
@@ -16,6 +21,26 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: Cache LibTorch
+      id: libtorch-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/libtorch-${{ env.LIBTORCH_VERSION }}
+        key: libtorch-${{ runner.os }}-${{ runner.arch }}-cpu-${{ env.LIBTORCH_VERSION }}-cxx11
+    - name: Set up LibTorch
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$HOME/.cache/libtorch-${LIBTORCH_VERSION}"
+        if [ ! -f "$dir/libtorch/build-version" ]; then
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/libtorch.zip" \
+            "https://download.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-${LIBTORCH_VERSION}%2Bcpu.zip"
+          unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$dir"
+        fi
+        cat "$dir/libtorch/build-version"
+        echo "LIBTORCH=$dir/libtorch" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$dir/libtorch/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
     - name: Build
       run: cargo build --verbose
     - name: Run tests
