@@ -8,25 +8,24 @@ We test whether proto-personality can EMERGE from components: neurochemistry, ho
 
 ## 1. The Core Idea: Why This Project Exists
 
-Standard reinforcement-learning agents maximize an external scalar score. Standard "personality" simulations hardcode fixed traits—Big Five vectors, temperament sliders, or scripted roles—and then watch agents play out what was written into them in advance. Neither approach asks the real biological question: **how does stable individuality emerge from nothing in a system that simply tries to stay balanced, learn, and survive?**
+Standard reinforcement-learning agents maximize an external scalar score. Standard "personality" simulations hardcode fixed traits (Big Five vectors, temperament sliders, or scripted roles) and then watch agents play out what was written into them in advance. Neither approach asks the real biological question: **how does stable individuality emerge from nothing in a system that simply tries to stay balanced, learn, and survive?**
 
 This project is built around four strict design principles:
 
 1. **Zero Hardcoded Traits:** Every agent starts with the exact same architecture, the exact same modules, and zero predefined personality parameters, roles, or archetypes.
 2. **Strict Cognitive Independence (No Merged Batching):** Agents are **never** pooled into a shared policy or merged into a single batched neural network on the GPU. Each agent is a completely independent organism with its own weights, its own neurochemical and receptor state, its own homeostatic drives, its own episodic memory, and its own models of other agents. Merging agents would destroy the very premise of emergent individuality.
-3. **Unified Full-Brain Agents:** Every agent carries the full cognitive stack—neurochemistry, homeostasis, prefrontal symbolic planning, Theory of Mind, hierarchical RL, meta-learning, actor-critic, and a learned world model—working together inside a single mind rather than testing isolated partial algorithms.
-4. **Clean Module Boundaries & Honest Synchronous Physics:** Each biological and cognitive subsystem is strictly responsible for its own job without hidden shortcuts. All living agents act in a **synchronous parallel tick**: every agent observes step `t` and computes its action in parallel, then the world resolves all movements, threats, social encounters, and mortality consistently before advancing to step `t + 1`.
+3. **Unified Full-Brain Agents:** Every agent carries the full cognitive stack (neurochemistry, homeostasis, prefrontal symbolic planning, Theory of Mind, hierarchical RL, meta-learning, actor-critic, and a learned world model), working together inside a single mind rather than testing isolated partial algorithms.
+4. **Clean Module Boundaries & Honest Synchronous Physics:** Each biological and cognitive subsystem is strictly responsible for its own job without hidden shortcuts. All living agents act in a **synchronous parallel tick**: every agent observes step `t` and computes its action in parallel, then the world resolves all movements, threats, and social encounters consistently before advancing to step `t + 1`.
 
 ---
 
 ## 2. Architecture of a Unified Agent
 
-Each agent processes a **17-dimensional local state vector** (`STATE_DIM = 17`):
+Each agent processes a **13-dimensional local state vector** (`STATE_DIM = 13`):
 - `2` coordinates (current spatial position),
 - `5` neuromodulator concentrations,
 - `3` homeostatic drive states,
-- `3` local hot/cold signals toward its hidden personal goal,
-- `4` directional wall-proximity sensors detecting the outer boundaries of the world.
+- `3` local hot/cold signals toward its hidden personal goal.
 
 From this local perception, six tightly coupled subsystems run on every step:
 
@@ -41,7 +40,7 @@ An agent's internal biochemistry is governed by five interacting neuromodulator 
 Each system models temporal decay, reversible receptor-density regulation, desensitization under sustained stimulation, and cross-system interactions. Neurochemistry is not passive telemetry: it actively changes learning rates, emotional valence, planning caution, and mentalizing capacity.
 
 ### 2.2 Homeostatic Intrinsic Motivation
-Three internal physiological and psychological variables—**safety**, **social connection**, and **curiosity**—continuously drift under environmental pressure. Restoring equilibrium generates positive intrinsic motivation; losing equilibrium generates internal distress. Behavior is driven from the inside out.
+Three internal physiological and psychological variables (**safety**, **social connection**, and **curiosity**) continuously drift under environmental pressure. Restoring equilibrium generates positive intrinsic motivation; losing equilibrium generates internal distress. Behavior is driven from the inside out.
 
 ### 2.3 Prefrontal Cortex: Native Supersphere `Evolution` GOAP Planner
 Deliberative, multi-step planning is implemented through a native Rust port of the **Supersphere `Evolution` symbolic GOAP planner** operating directly on **`u64` bitmasks**.
@@ -58,16 +57,16 @@ When living agents encounter one another, each builds and updates individual mod
 
 ### 2.5 Multi-Paradigm Reinforcement Learning & World Model
 Backed by per-agent **episodic memory**, every agent combines four complementary neural learning systems:
-- **Hierarchical RL (HRL):** a meta-controller that selects among **32 learnable sub-policy skills**, allowing behavioral specialization or flexible switching to emerge organically.
+- **Hierarchical RL (HRL):** a meta-controller that selects among **8 learnable sub-policy skills**, allowing behavioral specialization or flexible switching to emerge organically.
 - **Meta-Learning (RL²):** a GRU-based recurrent network supporting cross-episode adaptation from the agent's own history.
 - **Actor-Critic (A2C):** policy and value estimation for continuous online updates.
-- **Learned World Model:** a variational autoencoder (VAE) encoder–decoder paired with a GRU dynamics predictor.
+- **Learned World Model:** a variational autoencoder (VAE) encoder and decoder paired with a GRU dynamics predictor.
 
 ---
 
-## 3. The `10,000 × 10,000` Survival World & Experimental Mechanics
+## 3. The `1,000 × 1,000` Survival World & Experimental Mechanics
 
-For proto-personality to emerge, the environment must impose sustained, non-trivial pressure across space and time. The simulation runs on a **`10,000 × 10,000` grid** (`100,000,000` cells) designed specifically for long-horizon spatial divergence and survival trade-offs:
+For proto-personality to emerge, the environment must impose sustained, non-trivial pressure across space and time. The current simulation runs on a **`1,000 × 1,000` grid** (`1,000,000` cells) designed for long-horizon spatial divergence and survival trade-offs:
 
 ### 3.1 Three Concurrent Threat Regimes
 To prevent trivial static memorization and create genuine biological uncertainty, three distinct hazard layers operate simultaneously:
@@ -76,17 +75,16 @@ To prevent trivial static memorization and create genuine biological uncertainty
 - **Static Hazard Zones (`10 × 10`, 10% of the map):** persistent dangerous regions whose harm intensity changes every 1,000 steps.
 
 ### 3.2 Social Infrastructure (`2 × 2`, 15% of the map)
-Static `2 × 2` social zones distributed across 15% of the map provide positive social events that replenish social homeostasis and elevate serotonin, creating a spatial trade-off between seeking social stability and avoiding nearby hazards.
+Static `2 × 2` social zones distributed across 15% of the map provide positive social events when at least two agents occupy the same tile. These events replenish social homeostasis and elevate serotonin, creating a spatial trade-off between seeking social stability and avoiding nearby hazards.
 
 ### 3.3 Hidden Personal Goals (Hot / Cold Sensing)
-Each agent is assigned **one unique personal goal** once at a random step and random coordinate, yielding `+10` reward per step while standing on it. Crucially, agents are never given the goal's coordinates—they sense it only through a local **hot / cold gradient**, forcing genuine exploration rather than scripted pathfinding.
+Each agent is assigned **one unique personal goal** once at a random step and random coordinate, yielding `+10` reward per step while standing on it. Crucially, agents are never given the goal's coordinates: they sense it only through a local **hot / cold gradient**, forcing genuine exploration rather than scripted pathfinding.
 
-### 3.4 Irreversible Mortality: The Lethal-Wall Experiment
-To test how real, irreversible existential consequences reshape population strategy and individual caution, the outer borders of the world act as **lethal walls**:
-- Stepping out of bounds triggers a **`-100.0` terminal penalty**.
-- All neurochemistry and homeostatic drives are **instantly zeroed**, and the agent is permanently frozen (`alive = false`, recording its `death_step`).
-- Dead agents are permanently excluded from all Theory-of-Mind peer models and social interactions.
-- Every surviving agent in the population receives a **`-5.0` (5%) peer-death shock** on the step a death occurs, propagating the consequence of mortality across the entire living group.
+### 3.4 Non-Terminal World Boundaries
+The outer edges of the current world delimit movement without causing death:
+- Agents can move to any neighboring cell inside the grid and cannot step outside it.
+- There are no lethal walls or terminal cells, so all agents continue to accumulate experience throughout the run.
+- A personal goal remains in place after it appears and continues to provide its reward while the agent stands on it.
 
 ---
 
@@ -94,61 +92,77 @@ To test how real, irreversible existential consequences reshape population strat
 
 - **Core Implementation:** Native Rust (`personality-rl`) + `tch` (LibTorch bindings), `mimalloc`, `rand`, `eyre`.
 - **Hardware Architecture:** Built specifically for multi-core CPUs (`std::thread::scope` synchronous parallel tick) and **AMD Radeon GPUs via ROCm / HIP** (zero CUDA dependency).
-- **Scaling Horizon:** Engineered for long-horizon experiments ranging from 50,000-step validation runs to **50M–1B steps** and **100–500 fully independent agents** with periodic checkpointing.
+- **Scaling Horizon:** Engineered for long-horizon experiments ranging from 50,000-step validation runs to **50M to 1B steps** and **100 to 500 fully independent agents** with periodic checkpointing.
 
 ---
 
-## 5. Baseline Empirical Findings (53,000 Steps, 20 Unified Agents)
+## 5. Empirical Findings (50,000 Steps, 20 Unified Agents)
 
-A 1-hour validation run (`53,000` steps, `20` identically initialized unified agents, `10,000 × 10,000` world, `54` full population snapshots = `1,080` agent-snapshots) ran on AMD Ryzen 9 9950X + AMD Radeon AI PRO R9700 (ROCm) with zero runtime errors. *(Note: this baseline run preceded the lethal-wall mortality experiment, which was integrated afterwards.)*
+A nearly 1-hour run (`50,000` steps, `20` unified agents, `1,000 × 1,000` world, `51` full population snapshots = `1,020` agent-snapshots) completed from December 29, 2026, 11:47 PM PT to December 30, 2026, 12:46 AM PT. All `20` agents remained present through the final step, and the log contains no warnings or errors.
 
 | Metric | Observed Value |
 |---|---|
-| **Run Scale** | `53,000` steps · `20` independent agents · `10,000 × 10,000` world |
-| **Runtime & Throughput** | `3,757.1 s` (~62.6 min) · `14.11 steps/s` · `0` errors |
-| **Peak Resident Memory (RSS)** | `4.15 GiB` (`4,245.9 MiB`) |
-| **Dopamine (DA)** | Population mean `0.401 ± 0.007` (range `0.382–0.422`; individuals `0.16–0.68`; zero saturation) |
-| **Serotonin (5-HT)** | Population mean `1.443 ± 0.207` (peak `1.843` at step `15,000`; individuals `0.00–2.00`) |
-| **Cortisol** | Population mean `0.338 ± 0.036` (individuals `0.30–2.00`; above baseline in `20.5%` of agent-snapshots) |
-| **Homeostasis (Safety / Social)** | Safety `0.973 ± 0.029` · Social `0.938 ± 0.057` |
-| **Emergent Skill Specialization** | `4` strict specialists (`85–91%` of snapshots in one skill) vs. `14` flexible switchers |
-| **Skill Entropy vs. Skill Switches** | `Spearman ρ = 0.759` (`p = 1.06 × 10⁻⁴`) |
-| **Cortisol–Serotonin Coupling** | `Pearson r = −0.112` (`p = 2.22 × 10⁻⁴`) |
-| **Skill Entropy vs. Boundary Trapping** | `Spearman ρ = −0.461` (`p = 0.041`) |
-| **Peer Social Encounters** | `22` cumulative encounters (first encounters between steps `25,000` and `26,000`) |
+| **Run Scale** | `50,000` steps · `20` independent agents · `1,000 × 1,000` world |
+| **Runtime & Throughput** | `3,576.0 s` (59.6 min) · `13.98 steps/s` · `0` errors |
+| **Dopamine (DA)** | Population mean `1.066 ± 0.312`: start `0.417`, step `25,000` `1.074`, end `1.413`; `9` agents at `2.00` at the end |
+| **Serotonin (5-HT)** | Population mean `1.524 ± 0.347` (peak `1.925` at step `43,000`; end `1.535`); at `2.00` in `65.7%` of agent-snapshots |
+| **Cortisol** | Population mean `0.425 ± 0.093` (peak `0.791` at step `2,000`; end `0.421`) |
+| **Homeostasis (Safety / Social)** | Safety minimum `0.437` and social minimum `0.100`, both at step `1,000`; final values `0.842` and `0.764` |
+| **Peer Social Contacts** | `483,481` cumulative contact events; persistent neighboring pairs are counted again at every step |
+| **Skill Specialization** | All `8` skills used; `12` specialists (dominant skill in at least `50%` of snapshots), `3` moderate, `5` flexible (below `30%`) |
+| **Action Distribution** | ApproachSocial `69.9%` · Withdraw `15.1%` · Explore `10.5%` · Aggressive (goal seeking) `4.5%` |
+| **Final Cumulative Reward** | Mean `1,022.37 ± 246.40`; range `315.31` to `1,387.46` |
+| **Cortisol and Serotonin Coupling** | Descriptive `Pearson r = -0.656` |
+| **Spatial Distribution** | `18` of `20` agents finished in four `200 × 200` corner regions, which cover `16%` of the map |
+| **Personal Goals** | Final mean distance `735.93` cells; no sampled snapshot showed an agent on its personal goal |
 
-### Visual Analysis of the 53K-Step Run
-*(Figure labels in the attached PNGs are in Russian, matching the full technical report.)*
+Agents sharing the same architecture diverged in neurochemistry and skill use after recovering from an early shock. At the same time, the run exposed limitations: repeated social contact accompanied strong corner clustering, serotonin frequently reached its upper cap, and sampled trajectories rarely approached personal goals. This single run does not establish stable personality traits.
+
+### Comparison with the Earlier 53,000-Step Baseline
+
+| Metric | Earlier baseline | Current run |
+|---|---|---|
+| **Steps / World** | `53,000` / `10,000 × 10,000` | `50,000` / `1,000 × 1,000` |
+| **Throughput** | `14.11 steps/s` | `13.98 steps/s` |
+| **Dopamine (mean ± SD)** | `0.401 ± 0.007` | `1.066 ± 0.312` |
+| **Serotonin (mean ± SD)** | `1.443 ± 0.207` | `1.524 ± 0.347` |
+| **Cortisol (mean ± SD)** | `0.338 ± 0.036` | `0.425 ± 0.093` |
+| **Safety / Social (means)** | `0.973` / `0.938` | `0.845` / `0.759` |
+| **Social Contact Events** | `22` | `483,481` |
+
+The runs differ in world size and implementation, so this comparison is historical rather than a controlled experiment.
+
+### Visual Analysis of the 50,000-Step Run
 
 ![Figure 1. Population dynamics.](static/images/fig1_population_dynamics.png)
 
-**Figure 1. Population dynamics.** Means across the 20 agents over 53,000 steps: (A) dopamine remains regulated near its `0.40` baseline without saturation; (B) serotonin rises above its `0.60` baseline and peaks at `1.843` at step `15,000`; (C) cortisol spikes above `0.30` in inverse phase with homeostatic safety; (D) social connection and cumulative peer encounters (`22` total).
+**Figure 1. Population dynamics.** Neurochemistry, homeostasis, saturation, social contact events, cumulative reward, and actions across 20 agents over 50,000 steps.
 
 ![Figure 2. Hierarchical skill heatmap.](static/images/fig2_skill_heatmap.png)
 
-**Figure 2. Hierarchical skill usage across 20 agents.** Despite identical initial weights and architecture, individual agents spontaneously lock onto distinct subsets of the 32 hierarchical skills over time.
+**Figure 2. Hierarchical skill usage across 20 agents.** Distribution of the eight skills for each agent and the recorded skill at every snapshot.
 
 ![Figure 3. Specialists vs. flexible agents.](static/images/fig3_specialists_vs_flexible.png)
 
-**Figure 3. Emergent behavioral divergence: specialists vs. flexible agents.** Four agents became strict specialists keeping a single dominant skill in `85–91%` of snapshots, while fourteen remained flexible switchers; behavioral entropy correlated strongly with switching frequency (`ρ = 0.759`).
+**Figure 3. Specialists vs. flexible agents.** Twelve agents used one dominant skill in at least 50% of snapshots, three were moderately specialized, and five were flexible. The five flexible agents had the highest mean final reward (`1,185.70`).
 
 ![Figure 4. Stress and serotonin dynamics.](static/images/fig4_stress_serotonin.png)
 
-**Figure 4. Stress–serotonin coupling.** Individual cortisol spikes up to `2.00` coincide with sharp serotonin drops down to `0.00`, producing a statistically significant inverse correlation across all `1,080` agent-snapshots (`r = −0.112, p = 2.22 × 10⁻⁴`).
+**Figure 4. Stress and serotonin coupling.** Higher cortisol co-occurs with lower serotonin (`r = -0.656`); individual heatmaps show prolonged serotonin saturation and episodes of elevated cortisol.
 
-![Figure 5. Spatial trajectories in the 10,000 x 10,000 world.](static/images/fig5_spatial_map_10k.png)
+![Figure 5. Spatial trajectories in the 1,000 x 1,000 world.](static/images/fig5_spatial_map_10k.png)
 
-**Figure 5. Spatial divergence in the `10,000 × 10,000` world.** Agents disperse across the map while some drift toward the outer borders—with higher behavioral entropy significantly predicting less boundary trapping (`ρ = −0.461, p = 0.041`).
+**Figure 5. Spatial distribution in the `1,000 × 1,000` world.** Agent trajectories, reconstructed threat zones, and personal goals at the midpoint and end of the run, showing concentration near edges and corners.
 
 ![Figure 6. Personal goals and behavioral comparisons.](static/images/fig6_goals_and_comparison.png)
 
-**Figure 6. Personal goal tracking and group comparisons.** Distance trajectories to hidden hot/cold personal goals across the 20 agents and statistical comparisons across behavioral groups.
+**Figure 6. Personal goals and behavioral comparisons.** Distances to hidden personal goals, final reward by agent, dopamine divergence, and a historical comparison with the earlier 53,000-step run.
 
 ---
 
 ## 6. Technical Report & Citation
 
-The full 12-page quantitative report of the 53,000-step baseline run is available in [Report (PDF)](static/pdfs/report_53k.pdf).
+The full 13-page quantitative report of the 50,000-step run is available in [Current Report (PDF)](static/pdfs/report_20261230.pdf). The earlier [53,000-Step Baseline Report (PDF)](static/pdfs/report_53k.pdf) remains available.
 
 ```bibtex
 @software{supersfera2026neurochemical,
