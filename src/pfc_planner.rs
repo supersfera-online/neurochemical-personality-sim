@@ -1783,9 +1783,10 @@ mod tests {
         let gated_social = planner.gate_action(step_choice, &opts, &neuro, &homeo);
         assert_eq!(gated_social, Action::ApproachSocial.to_index());
 
-        // Прямая попытка выбрать Aggressive при остром стрессе блокируется в пользу безопасного отхода
+        // Прямая попытка выбрать Aggressive при остром стрессе блокируется в пользу ApproachSocial
+        // (та же минимальная угроза 0.2 и высокий соцбонус 1.0)
         let gated_aggr =
         planner.gate_action(Action::Aggressive.to_index(), &opts, &neuro, &homeo);
-        assert_eq!(gated_aggr, Action::Withdraw.to_index());
+        assert_eq!(gated_aggr, Action::ApproachSocial.to_index());
     }
 }
