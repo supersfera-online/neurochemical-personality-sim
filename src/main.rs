@@ -134,6 +134,115 @@ impl ZonesLog {
     }
 }
 
+/// Трасса планировщика в JSONL: `/tmp/personality-rl-trace-<ГГГГММДД-ЧЧММСС>.jsonl`.
+/// Ошибка записи не останавливает симуляцию, трасса просто отключается.
+struct TraceLog {
+    out: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+impl TraceLog {
+    fn open() -> Self {
+        let mut log = Self { out: None };
+        match Self::create() {
+            Ok((path, out)) => {
+                info!(path = %path, "Writing trace JSONL log");
+                log.out = Some(out);
+            }
+            Err(e) => warn!(error = %e, "Failed to open trace JSONL log"),
+        }
+        log
+    }
+
+    fn create() -> std::io::Result<(String, std::io::BufWriter<std::fs::File>)> {
+        // В std нет местного времени, поэтому метку берём у системной утилиты date.
+        let output = std::process::Command::new("date")
+        .arg("+%Y%m%d-%H%M%S")
+        .output()?;
+        let stamp = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !output.status.success() || stamp.is_empty() {
+            return Err(std::io::Error::other("date did not return a timestamp"));
+        }
+        let path = format!("/tmp/personality-rl-trace-{stamp}.jsonl");
+        let file = std::fs::File::create_new(&path)?;
+        let out = std::io::BufWriter::with_capacity(1 << 20, file);
+        Ok((path, out))
+    }
+
+    fn write_step(&mut self, step: usize, agents: &[PersonalityAgent], actions: &[Action]) {
+        use std::io::Write;
+
+        let Some(out) = self.out.as_mut() else {
+            return;
+        };
+        for agent in agents {
+            let skill = agent
+            .current_skill_id()
+            .map_or_else(|| "N".to_owned(), |s| s.to_string());
+            let goal = agent.goal.map_or_else(
+                || "null".to_owned(),
+                |g| format!("[{}, {}]", g.x, g.y),
+            );
+            let plan = agent
+            .pfc_planner
+            .cached_plan()
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+            let result = writeln!(
+                out,
+                concat!(
+                    "{{\"step\":{},\"agent_id\":{},\"strategy\":\"{}\",",
+                    "\"action\":\"{:?}\",\"skill\":\"{}\",\"x\":{},\"y\":{},",
+                    "\"goal\":{},\"da\":{},\"serotonin\":{},\"cortisol\":{},",
+                    "\"ne\":{},\"ach\":{},\"safety\":{},\"social\":{},",
+                    "\"curiosity\":{},\"pfc_goal\":\"{}\",\"pfc_step\":\"{}\",",
+                    "\"pfc_plan\":[{}],\"pfc_ttl\":{},\"step_reward\":{},",
+                    "\"total_reward\":{}}}"
+                ),
+                step,
+                agent.id,
+                agent.decision_type_name(),
+                actions[agent.id],
+                skill,
+                agent.position.x,
+                agent.position.y,
+                goal,
+                agent.neurochemistry.dopamine_level(),
+                agent.neurochemistry.serotonin_level(),
+                agent.neurochemistry.cortisol_level(),
+                agent.neurochemistry.norepinephrine_level(),
+                agent.neurochemistry.acetylcholine_level(),
+                agent.homeostasis.safety,
+                agent.homeostasis.social_connection,
+                agent.homeostasis.curiosity,
+                agent.pfc_planner.cached_goal().unwrap_or("none"),
+                agent.last_plan_step.unwrap_or("none"),
+                plan,
+                agent.pfc_planner.plan_ttl(),
+                agent.last_reward,
+                agent.total_reward,
+            );
+            if let Err(e) = result {
+                warn!(error = %e, "Failed to write trace JSONL log, disabling it");
+                self.out = None;
+                return;
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        use std::io::Write;
+
+        if let Some(out) = self.out.as_mut() {
+            if let Err(e) = out.flush() {
+                warn!(error = %e, "Failed to flush trace JSONL log, disabling it");
+                self.out = None;
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -159,6 +268,7 @@ fn main() -> Result<()> {
     let config = AgentConfig::default();
     let mut grid = GridWorld::new(WORLD_W, WORLD_H);
     let mut zones_log = ZonesLog::open(&grid);
+    let mut trace_log = TraceLog::open();
 
     // Создаём 20 единых полноценных агентов (RL² GRU контекст -> HRL скиллы + PFC + ToM + WorldModel)
     let mut agents: Vec<PersonalityAgent> = (0..NUM_AGENTS)
@@ -433,9 +543,19 @@ fn main() -> Result<()> {
                       cortisol = format_args!("{:.2}", agent.neurochemistry.cortisol_level()),
                       skill = %skill,
                       total_reward = format_args!("{:.2}", agent.total_reward),
+                      safety = format_args!("{:.2}", agent.homeostasis.safety),
+                      social = format_args!("{:.2}", agent.homeostasis.social_connection),
+                      curiosity = format_args!("{:.2}", agent.homeostasis.curiosity),
+                      ne = format_args!("{:.2}", agent.neurochemistry.norepinephrine_level()),
+                      ach = format_args!("{:.2}", agent.neurochemistry.acetylcholine_level()),
+                      pfc_goal = agent.pfc_planner.cached_goal().unwrap_or("none"),
+                      pfc_step = agent.last_plan_step.unwrap_or("none"),
+                      pfc_ttl = agent.pfc_planner.plan_ttl(),
                       "Agent state"
                 );
             }
+
+            trace_log.write_step(step, &agents, &actions);
         }
 
         // --- Чекпоинтинг ---
@@ -465,6 +585,8 @@ fn main() -> Result<()> {
         agent.vs.save(&path)?;
         info!(agent_id = agent.id, path = %path, "Saved final checkpoint");
     }
+
+    trace_log.flush();
 
     Ok(())
 }

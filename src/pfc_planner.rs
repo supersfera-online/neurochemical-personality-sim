@@ -68,29 +68,6 @@ impl ValueRule {
             mass,
         }
     }
-
-    pub const fn with_consumes(
-        name: &'static str,
-        preconditions: &'static [&'static str],
-        effects: &'static [&'static str],
-        consumes: &'static [&'static str],
-        mass: f32,
-    ) -> Self {
-        ValueRule {
-            name,
-            preconditions,
-            effects,
-            consumes,
-            mass,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DomainAnalysis {
-    pub reachable_facts: Vec<&'static str>,
-    pub unreachable_preconditions: Vec<&'static str>,
-    pub grounded_actions: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -487,21 +464,6 @@ impl<'a> Evolution<'a> {
             }
         }
         true
-    }
-
-    fn reachable_mask(&mut self) -> u64 {
-        if !self.spends {
-            return self.reached;
-        }
-        let mut mask = 0_u64;
-        let candidates = self.reached;
-        for f in BitIter(candidates) {
-            let bit = 1_u64 << f;
-            if self.possible(bit) {
-                mask |= bit;
-            }
-        }
-        mask
     }
 
     #[inline]
@@ -983,9 +945,7 @@ impl<'a> Evolution<'a> {
 }
 
 pub struct PfcPlanner {
-    rules: Vec<ValueRule>,
     compiled: Vec<CompiledRemnant>,
-    vocab: Vec<&'static str>,
     fact_index: HashMap<&'static str, usize>,
     cached_goal: Option<&'static str>,
     cached_plan: Vec<&'static str>,
@@ -994,6 +954,21 @@ pub struct PfcPlanner {
 }
 
 impl PfcPlanner {
+    #[must_use]
+    pub fn cached_goal(&self) -> Option<&'static str> {
+        self.cached_goal
+    }
+
+    #[must_use]
+    pub fn cached_plan(&self) -> &[&'static str] {
+        &self.cached_plan
+    }
+
+    #[must_use]
+    pub fn plan_ttl(&self) -> u8 {
+        self.plan_ttl
+    }
+
     pub fn new(rules: Vec<ValueRule>) -> Self {
         assert!(
             rules.len() <= MAX_RULES,
@@ -1052,9 +1027,7 @@ impl PfcPlanner {
         }
 
         PfcPlanner {
-            rules,
             compiled,
-            vocab,
             fact_index,
             cached_goal: None,
             cached_plan: Vec::new(),
@@ -1111,10 +1084,6 @@ impl PfcPlanner {
         ])
     }
 
-    pub fn rules(&self) -> &[ValueRule] {
-        &self.rules
-    }
-
     #[inline]
     pub fn derive_world_mask(neuro: &NeurochemicalState, homeo: &HomeostaticState) -> u64 {
         let mut mask = 0_u64;
@@ -1169,114 +1138,6 @@ impl PfcPlanner {
             mask
     }
 
-    pub fn derive_world_state(
-        neuro: &NeurochemicalState,
-        homeo: &HomeostaticState,
-    ) -> HashSet<String> {
-        let mask = Self::derive_world_mask(neuro, homeo);
-        BitIter(mask)
-        .filter_map(|idx| BUILTIN_FACTS.get(idx).map(|s| (*s).to_string()))
-        .collect()
-    }
-
-    #[inline]
-    fn mask_from_set(&self, world_state: &HashSet<String>) -> u64 {
-        let mut mask = 0_u64;
-        for fact in world_state {
-            if let Some(&idx) = self.fact_index.get(fact.as_str()) {
-                mask |= 1_u64 << idx;
-            }
-        }
-        mask
-    }
-
-    #[inline]
-    fn target_mask_for_set(&self, target: &[&str], world_state: &HashSet<String>) -> Option<u64> {
-        let mut mask = 0_u64;
-        for &goal in target {
-            if let Some(&idx) = self.fact_index.get(goal) {
-                mask |= 1_u64 << idx;
-            } else if !world_state.contains(goal) {
-                return None;
-            }
-        }
-        Some(mask)
-    }
-
-    pub fn plan(
-        &self,
-        target: &[&str],
-        world_state: &HashSet<String>,
-    ) -> Option<Vec<&'static str>> {
-        let symmetry = self.mask_from_set(world_state);
-        let target_mask = self.target_mask_for_set(target, world_state)?;
-        let mut evo = Evolution::new(&self.compiled, symmetry, DEFAULT_EFFORT);
-        let (paths, _) = evo.find_paths(target_mask, 1);
-        let first = paths.first()?;
-        Some(
-            first
-            .as_slice()
-            .iter()
-            .map(|&id| self.compiled[id as usize].name)
-            .collect(),
-        )
-    }
-
-    pub fn all_paths(
-        &self,
-        target: &[&str],
-        world_state: &HashSet<String>,
-        limit: usize,
-    ) -> (Vec<Vec<&'static str>>, bool) {
-        let symmetry = self.mask_from_set(world_state);
-        let Some(target_mask) = self.target_mask_for_set(target, world_state) else {
-            return (Vec::new(), true);
-        };
-        let mut evo = Evolution::new(&self.compiled, symmetry, DEFAULT_EFFORT);
-        let (paths, complete) = evo.find_paths(target_mask, limit.max(1));
-        let named = paths
-        .into_iter()
-        .map(|p| {
-            p.as_slice()
-            .iter()
-            .map(|&id| self.compiled[id as usize].name)
-            .collect()
-        })
-        .collect();
-        (named, complete)
-    }
-
-    pub fn analyze_domain(&self, world_state: &HashSet<String>) -> DomainAnalysis {
-        let symmetry = self.mask_from_set(world_state);
-        let mut evo = Evolution::new(&self.compiled, symmetry, 0);
-        let reachable = evo.reachable_mask();
-
-        let mut all_effects = 0_u64;
-        let mut all_pre = 0_u64;
-        let mut grounded_actions = 0_usize;
-        for r in &self.compiled {
-            all_effects |= r.eff;
-            all_pre |= r.pre;
-            if evo.possible(r.pre) {
-                grounded_actions += 1;
-            }
-        }
-
-        let unreachable_mask = all_pre & !reachable & !all_effects;
-        let mut reachable_facts: Vec<&'static str> =
-        BitIter(reachable).map(|i| self.vocab[i]).collect();
-        let mut unreachable_preconditions: Vec<&'static str> =
-        BitIter(unreachable_mask).map(|i| self.vocab[i]).collect();
-        reachable_facts.sort_unstable();
-        unreachable_preconditions.sort_unstable();
-
-        DomainAnalysis {
-            reachable_facts,
-            unreachable_preconditions,
-            grounded_actions,
-        }
-    }
-
     #[inline]
     fn current_top_goal_entry(
         neuro: &NeurochemicalState,
@@ -1307,13 +1168,6 @@ impl PfcPlanner {
             BUILTIN_FACTS[FACT_HOMEOSTASIS_STABLE],
          FACT_HOMEOSTASIS_STABLE,
         )
-    }
-
-    pub fn current_top_goal(
-        neuro: &NeurochemicalState,
-        homeo: &HomeostaticState,
-    ) -> &'static str {
-        Self::current_top_goal_entry(neuro, homeo).0
     }
 
     #[inline]
